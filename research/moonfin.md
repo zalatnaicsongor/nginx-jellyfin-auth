@@ -52,3 +52,18 @@ python research/tools/moonfin_hls_probe.py "$ROOT" --chromium /path/to/chrome-he
 ```
 
 **End-to-end gate:** serve the exact web bundle from the same origin alongside the real disposable Jellyfin; log in through Moonfin, pick a permitted item and require decoded frames *after seek* for direct and forced transcode. Exercise a separate restricted account via normal application requests, logout/revocation, source selection, captions, trickplay and Range. Do not call this gate passed based on the HLS probe. Repeat on actual Apple/Android/TV/native backends with the same fixtures; first-leg credentials and source inspection cannot establish subsequent network traffic on every engine.
+
+## Real Jellyfin end-to-end baseline (separate from HLS bridge probe)
+
+**Runtime tested** with the real Jellyfin 12.4.0 server fixture, same-origin NGINX 1.30.9 and Moonfin 3.2.0 in Chrome for Testing 151.0.7922.34. Used the unmodified release client, its own password sign-in form and authenticated library; no browser storage injection. A local static mount served the released Flutter bundle and forwarded all API/media traffic. Visited the normal movie detail screen, activated its Play button, rendered the 320×180 synthetic H.264 silent movie, then sought to 9 seconds. Observed: public-info 200, password login 200, current-user 200, PlaybackInfo 200, direct media GET **206**, readyState 4 and currentTime 1.116 s pre-seek; resumed with readyState 4 at 10.206 s after seek. This is **origin baseline**, not an njs gateway test. Optional Moonbase API calls got 404 without the plugin; basic playback did not require opening those APIs. Native device, Live TV, subtitles and real Jellyfin forced-transcode end-to-end remain separate checks.
+
+Reproduce from repository root with Python Playwright, a verified Chrome executable, NGINX, FFmpeg and the pinned Jellyfin distribution and Moonfin release:
+
+```sh
+export JF_MOONFIN_BUNDLE=/path/to/moonfin-web-v3.2.0.tar.gz
+export JF_CHROMIUM=/path/to/chrome-headless-shell JF_NGINX=/path/to/nginx
+export JF_DISTRIBUTION=/path/to/jellyfin-12.4.0
+tests/fixture/with-server.sh python tests/browser/moonfin.py
+```
+
+For gateway repetition, launch the configured loopback gateway inside the same fixture and set `JF_BROWSER_ORIGIN` to that gateway (for local HTTPS, provide its CA via `JF_GATEWAY_CA`; never disable verification). The harness serves verified static assets separately and sends all API/media calls to the selected target. It records only booleans, version and playback metrics; it does not print tokens, URL queries or client log contents.

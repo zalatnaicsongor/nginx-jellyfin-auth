@@ -44,3 +44,37 @@ For gateway testing run the same entry point inside the fixture after starting t
 
 ### Actual direct-origin result (positive controls)
 Stock Web 12.4, server 12.4.0, Debian Chromium headless shell 156.0.8078.79, Playwright 1.62.0. Ordinary login returned 200; restored session, decoded moving H.264 and seek/resume passed. Both requests for this film's own poster returned 200 with no explicit token in the URL or authorization header and no Cookie header. PlaybackInfo returned 200 using the Authorization header; the direct media read returned 206 via a query credential; two playing reports returned 204. No token, query string or client identity was retained in the report. Observed **against direct origin**, not a gateway; benign fixture only. Browser artwork requires another verified means of establishing session identity when the gateway enforces protected private artwork (e.g. a same-origin cookie scoped to the requester), not a broad public exception.
+
+### Actual gateway results (trusted HTTPS, unmodified stock Web)
+
+Both realistic UI journeys ran against fresh **real Jellyfin 12.4.0**, bundled stock Web, Chromium headless shell **156.0.8078.79** / Playwright **1.62.0**, NGINX **1.30.9** / matching njs module, with a temporary CA imported into a per-fixture Chromium trust store. TLS verification remains enabled; no ignore-certificate-error flag. All traffic and data were restricted to the disposable loopback test deployment. Both tests exited 0 after the HLS normalization correction.
+
+| Mode | Positive app behavior | Actual HTTP response counters |
+|---|---|---|
+| MP4/H.264 direct play | Ordinary password sign-in, session reload and real detail page, private film poster, decoded advancing video, seek/resume | sign_in.200=1; movie_art.200=2; playback_info.200=1; stream.206=1; playing_report.204=2 |
+| FFV1 Matroska forced real fMP4 HLS | Ordinary password sign-in, session reload and real detail page, private film poster, decoded advancing video, seek/resume | sign_in.200=1; movie_art.200=2; playback_info.200=1; hls_playlist.200=2 (master + main); hls_part.200=6; playing_report.204=1 |
+
+Poster requests in both modes carried the gateway cookie only; administrative decision identity was not injected into the client. PlaybackInfo and playback reports had the ordinary header plus cookie; direct stream and HLS playlist/parts used the usual query credential plus cookie. All media and seek checks inspect the actual player's readiness and clock advancement.
+
+The first forced-FFV1 run failed as expected under an overly strict query fingerprint (master 200, main 403, no decoded video). Live browser diagnostics demonstrated exactly one changed noncredential option: the master requested AudioCodec list aac,opus,flac; the origin narrowed the generated variant to aac. This is the intended upstream behavior at [StreamingHelpers.cs:96–100](https://github.com/jellyfin/jellyfin/blob/83d0d0e7f76e23e2e085c8ff67d28b772d35967d/Jellyfin.Api/Helpers/StreamingHelpers.cs#L96-L100), [DynamicHlsHelper.cs:152–160](https://github.com/jellyfin/jellyfin/blob/83d0d0e7f76e23e2e085c8ff67d28b772d35967d/Jellyfin.Api/Helpers/DynamicHlsHelper.cs#L152-L160). After a narrowly scoped policy fix allowing this actual single-codec narrowing within the bound original accepted list, the app passed the complete forced HLS test. This does not establish all possible dynamic/adaptive playlists, subtitles-in-manifest, Dolby Vision variant rewriting, legacy HLS, or native Apple HLS as supported.
+
+Residual optional issue in both runs: one GET to /Branding/Configuration returned 403 before login; no query or gateway cookie, and the client's MediaBrowser header contained a nullish placeholder token (not a session). The endpoint itself is intentionally public [BrandingController.cs:25–44](https://github.com/jellyfin/jellyfin/blob/83d0d0e7f76e23e2e085c8ff67d28b772d35967d/Jellyfin.Api/Controllers/BrandingController.cs#L25-L44): LoginDisclaimer, CustomCss, SplashscreenEnabled. The user journey succeeded without this optional login-page branding. Keeping strict malformed-token handling is preferable to broadening the authentication grammar without a separate reviewed change. Do not rely on that branding GET for critical notifications in the strict profile until handled.
+
+Reproduce with locally provisioned pinned binaries and a sufficiently large scratch filesystem (Jellyfin requires at least 2 GiB available; the cloud test tmpfs had insufficient free space):
+
+```sh
+# Substitute fresh private scratch and measured binary paths; no production server.
+mkdir -p "$HOME/jfg-test-tmp"
+export TMPDIR="$HOME/jfg-test-tmp"
+export JF_DISTRIBUTION=/path/to/portable-jellyfin-12.4
+export JF_NGINX_BIN=/path/to/pinned-nginx
+export JF_NJS_MODULE=/path/to/matched/ngx_http_js_module.so
+export JF_CHROMIUM=/path/to/chromium-headless-shell
+export JF_TEST_TLS=1 JF_TEST_BROWSER_TRUST=1 JF_REQUIRE_ART=1
+# The browser trust fixture uses certutil in a disposable HOME.
+tests/fixture/with-server.sh tests/fixture/with-gateway.sh python3 tests/browser/stock_web.py
+JF_FIXTURE_FORCE_TRANSCODE=1 \
+  tests/fixture/with-server.sh tests/fixture/with-gateway.sh python3 tests/browser/stock_web.py
+```
+
+The test emits only status counts, authentication-carrier shapes and bounded sanitized loopback request grammar. Test identities, URLs containing credentials, media IDs, raw request headers, browser console logs, traces and HARs are not retained. The test confirms stock browser behavior only, not native hardware, Safari/iOS, audio-only universal playback, all sidecar types, or production performance.
