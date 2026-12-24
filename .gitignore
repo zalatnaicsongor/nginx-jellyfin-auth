@@ -1,0 +1,12 @@
+# Disposable test runtimes, local environments, caches and credentials
+.test-runtime/
+__pycache__/
+*.py[cod]
+.venv*/
+test-results/
+playwright-report/
+*.har
+*.log
+*.key
+*.pem
+.env

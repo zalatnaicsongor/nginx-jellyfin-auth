@@ -1,0 +1,14 @@
+# Example only. Preserve the existing authorized tunnel; do not copy credentials into this repo.
+# Verify eligibility for video delivery separately; bypassing cache does not alter terms.
+tunnel: REPLACE-WITH-EXISTING-TUNNEL-UUID
+credentials-file: /path/to/private/cloudflared/credentials.json
+ingress:
+  - hostname: jellyfin.example.com
+    service: https://127.0.0.1:8443
+    originRequest:
+      originServerName: jellyfin.example.com
+      httpHostHeader: jellyfin.example.com
+      # Required when the origin certificate uses a private CA.
+      caPool: /path/to/trusted/origin-ca.pem
+      noTLSVerify: false
+  - service: http_status:404
