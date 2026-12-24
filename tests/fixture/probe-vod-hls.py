@@ -23,10 +23,13 @@ def check(url,label):
     shape=re.sub(r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}|[a-fA-F0-9]{32}","{id}",p.path)
     assert uuid.UUID(p.path.split("/")[2]).hex == uuid.UUID(item).hex
     assert q.get("playsessionid")==session and q.get("mediasourceid")==source["Id"] and q.get("apikey")==token
+    if label=="master": first_query.clear(); first_query.update(q)
+    else: print(label,"changed or added parameters:",",".join(sorted(k for k in set(q)|set(first_query) if q.get(k)!=first_query.get(k))),flush=True)
     print(label,shape,"query fields:",",".join(sorted(q)),"sessionMatches:",q.get("playsessionid")==session,"itemMatches:",True,"sourceMatches:",q.get("mediasourceid")==source["Id"],"tokenMatches:",q.get("apikey")==token,flush=True)
 def child(url,body):
     line=next(l.strip() for l in body.decode().splitlines() if l.strip() and not l.startswith("#"))
     return u.urljoin(url,line)
+first_query={}
 for container in ("ts","mp4"):
     body={"EnableDirectPlay":False,"EnableDirectStream":False,"EnableTranscoding":True,"DeviceProfile":{
        "Name":"fixture-browser","MaxStreamingBitrate":5000000,"DirectPlayProfiles":[],

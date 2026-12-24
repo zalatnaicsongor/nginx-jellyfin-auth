@@ -1,0 +1,76 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { classify,allowItem,bindPlayback,allowPlaybackRequest,reportResource,allowReport } from '../../nginx/policy.js';
+const item='a1234567890123456789012345678901', wrong='b1234567890123456789012345678901', owner='0123456789abcdef0123456789abcdef', session='23456789012345678901234567890123';
+const dto={Id:item,MediaType:'Video',CanDownload:true,PlayAccess:'Full',MediaSources:[{Id:item,Path:'/fixtures/movie.mp4',Protocol:'File',Type:'Default',IsRemote:false,IsInfiniteStream:false,RequiresOpening:false,RequiresClosing:false,SupportsDirectPlay:true,SupportsDirectStream:true,SupportsTranscoding:true,VideoType:'VideoFile',MediaStreams:[{Index:2,Type:'Subtitle'}],MediaAttachments:[{Index:1}]}]};
+const user={id:owner,digest:createHash('sha256').update('opaqueFixture').digest('hex'),me:{Id:owner,Policy:{IsDisabled:false,EnableMediaPlayback:true,EnableContentDownloading:true,EnableVideoPlaybackTranscoding:true,EnableAudioPlaybackTranscoding:true,EnablePlaybackRemuxing:true}}};
+const cl=(p,q={},m='GET')=>classify(m,p,q);
+const direct=cl('/Videos/'+item+'/stream.mp4',{static:'true',mediasourceid:item});
+assert.equal(direct.action,'direct');assert(allowItem(direct,dto,user,null,null));
+assert.equal(cl('/Videos/'+item+'/stream.mp4',{static:'true',mediasourceid:wrong}),null);
+assert.equal(cl('/NotReviewed/'+item),null);assert.equal(cl('/Items/'+item+'/Images/Primary',{itemid:wrong}),null);assert.equal(cl('/Items/'+item+'/Download',{},'POST'),null);
+assert.equal(cl('/Users/'+owner+'/Images/Primary').ownUser,owner);assert.equal(cl('/Users/'+owner+'/Items',{userid:wrong}),null);
+const d=cl('/Items/'+item+'/Download');assert(allowItem(d,dto,user,null,null));assert(!allowItem(d,{...dto,CanDownload:false},user,null,null));
+const otherUser={...user,me:{...user.me,Policy:{...user.me.Policy,EnableMediaPlayback:false}}};assert(!allowItem(direct,dto,otherUser,null,null));
+assert(!allowItem(direct,{...dto,MediaSources:[{...dto.MediaSources[0],Protocol:'Http'}]},user,null,null));
+assert(!allowItem(direct,{...dto,MediaSources:[dto.MediaSources[0],{...dto.MediaSources[0],Id:wrong}]},user,null,null));
+const route=cl('/Items/'+item+'/PlaybackInfo',{},'POST');
+assert(allowPlaybackRequest(route,dto,user,{UserId:owner,MediaSourceId:item,DeviceProfile:{},AutoOpenLiveStream:true}));
+assert(!allowPlaybackRequest(route,dto,user,{UserId:wrong}));assert(!allowPlaybackRequest(route,dto,user,{LiveStreamId:'opaque'}));
+const q={mediasourceid:item,playsessionid:session,segmentcontainer:'mp4',deviceid:'fixture-device'};
+const hls=cl('/videos/'+item+'/hls1/main/0.mp4',q);
+const response={PlaySessionId:session,MediaSources:[{...dto.MediaSources[0],TranscodingUrl:'/videos/'+item+'/master.m3u8?MediaSourceId='+item+'&PlaySessionId='+session+'&SegmentContainer=mp4&DeviceId=fixture-device&ApiKey=opaqueFixture'}]};
+const record=bindPlayback(response,user,item);assert(record);assert(record.sources[0].hls);assert(allowItem(hls,dto,user,null,record));
+assert(allowItem(cl('/videos/'+item+'/hls1/main/0.mp4',{...q,actualsegmentlengthticks:'20000000',runtimeticks:'180000000'}),dto,user,null,record));
+assert(!allowItem(cl('/videos/'+item+'/hls1/main/0.mp4',{...q,videostreamindex:'1'}),dto,user,null,record));
+assert(!allowItem(hls,dto,user,null,null));assert(!allowItem(hls,dto,{...user,digest:'other'},null,record));assert(!allowItem(hls,dto,user,null,{...record,owner:wrong}));
+const sub=cl('/videos/'+item+'/'+item+'/Subtitles/2/Stream.vtt');assert(allowItem(sub,dto,user));
+assert(!allowItem(cl('/videos/'+item+'/'+item+'/Subtitles/3/Stream.vtt'),dto,user));
+assert.equal(cl('/videos/'+item+'/'+item+'/Subtitles/2/Stream.vtt',{mediasourceid:wrong}),null);
+const a=cl('/videos/'+item+'/'+item+'/Attachments/1');assert(allowItem(a,dto,user));
+assert(!allowItem(cl('/videos/'+item+'/'+item+'/Attachments/2'),dto,user));
+assert.equal(cl('/unknown'),null);
+const reportRoute=cl('/Sessions/Playing',{},'POST');
+const report=reportResource(reportRoute,{ItemId:item,MediaSourceId:item,PlaySessionId:session,PlayMethod:'Transcode',NowPlayingQueue:[{Id:item,PlaylistItemId:'fixture'}]});
+assert(report&&allowReport(report,dto,user,record));assert(!allowReport(report,dto,{...user,digest:'wrong'},record));
+assert(!reportResource(reportRoute,{ItemId:item,MediaSourceId:wrong,PlaySessionId:session}));
+assert(!reportResource(reportRoute,{ItemId:item,LiveStreamId:'opaque',PlaySessionId:session}));
+assert(!reportResource(reportRoute,{ItemId:item,Item:{Id:wrong},PlaySessionId:session}));
+assert(!reportResource(reportRoute,{ItemId:item,NowPlayingQueue:[{Id:wrong}],PlaySessionId:session}));
+const ping=cl('/Sessions/Playing/Ping',{playsessionid:session},'POST');
+assert(allowReport(reportResource(ping,null,record),dto,user,record));
+assert.equal(cl('/Sessions/Capabilities/Full',{id:wrong},'POST'),null);
+console.log('PASS local policy classification, source/current-user permission bindings, state and sidecar selection.');
+// Dynamic RegExp string construction must require a literal file-extension separator.
+for (const sep of ['X','-','_','/']) {
+    assert.equal(cl('/Videos/'+item+'/stream'+sep+'mp4',{static:'true',mediasourceid:item}),null);
+    assert.equal(cl('/videos/'+item+'/master'+sep+'m3u8',q),null);
+    assert.equal(cl('/videos/'+item+'/main'+sep+'m3u8',q),null);
+    assert.equal(cl('/videos/'+item+'/hls1/main/0'+sep+'mp4',q),null);
+    assert.equal(cl('/videos/'+item+'/'+item+'/Subtitles/2/Stream'+sep+'vtt'),null);
+    assert.equal(cl('/videos/'+item+'/Trickplay/320/tiles'+sep+'m3u8'),null);
+    assert.equal(cl('/videos/'+item+'/Trickplay/320/0'+sep+'jpg'),null);
+}
+assert(cl('/videos/'+item+'/Trickplay/320/tiles.m3u8'));
+assert(cl('/videos/'+item+'/Trickplay/320/0.jpg'));
+console.log('PASS literal extension separators on all media route families.');
+const multiAudio={...response,MediaSources:[{...response.MediaSources[0],TranscodingUrl:response.MediaSources[0].TranscodingUrl+'&AudioCodec=aac,opus,flac'}]};
+const audioRecord=bindPlayback(multiAudio,user,item);
+assert(audioRecord.sources[0].hls);
+for (const part of ['main.m3u8','hls1/main/0.mp4']) {
+    assert(allowItem(cl('/videos/'+item+'/'+part,{...q,audiocodec:'aac'}),dto,user,null,audioRecord));
+    assert(!allowItem(cl('/videos/'+item+'/'+part,{...q,audiocodec:'mp3'}),dto,user,null,audioRecord));
+    assert(!allowItem(cl('/videos/'+item+'/'+part,{...q,audiocodec:'aac,mp3'}),dto,user,null,audioRecord));
+    assert(!allowItem(cl('/videos/'+item+'/'+part,{...q,audiocodec:'aac,opus'}),dto,user,null,audioRecord));
+}
+assert(allowItem(cl('/videos/'+item+'/master.m3u8',{...q,audiocodec:'aac,opus,flac'}),dto,user,null,audioRecord));
+assert(!allowItem(cl('/videos/'+item+'/master.m3u8',{...q,audiocodec:'aac'}),dto,user,null,audioRecord));
+console.log('PASS only server-issued audio codec narrowing on HLS descendants.');
+
+const cleanupRoute=cl('/Videos/ActiveEncodings',{deviceid:'fixture-device',playsessionid:session},'DELETE');
+assert(allowReport(reportResource(cleanupRoute,null,record),dto,user,record));
+assert(!allowReport(reportResource(cleanupRoute,null,record),dto,{...user,digest:'wrong'},record));
+assert.equal(reportResource(cl('/Videos/ActiveEncodings',{deviceid:'other',playsessionid:session},'DELETE'),null,record),null);
+assert.equal(cl('/Videos/ActiveEncodings',{deviceid:'fixture-device'},'DELETE'),null);
+assert.equal(cl('/Videos/ActiveEncodings',{deviceid:'fixture-device',playsessionid:''},'DELETE'),null);
+console.log('PASS cleanup requires exact issued device and owner-bound nonempty session.');

@@ -8,7 +8,12 @@ test "$#" -gt 0 || { echo "Usage: with-server.sh COMMAND [ARG ...]" >&2; exit 2;
 dist=$(cd "$JF_DISTRIBUTION" && pwd)
 test "$("$dist/jellyfin" --version 2>&1)" = "Jellyfin.Server 12.4.0.0" || { echo "Expected Jellyfin 12.4" >&2; exit 2; }
 ffmpeg=$(command -v ffmpeg)
-export JF_TEST_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/jfg-instance.XXXXXXXX")
+# Separate assignment from export: export can mask mktemp's failure status.
+tmp=$(cd -- "${TMPDIR:-/tmp}" && pwd -P)
+JF_TEST_ROOT=$(mktemp -d -- "$tmp/jfg-instance.XXXXXXXX")
+[[ -n "$JF_TEST_ROOT" && "$JF_TEST_ROOT" == "$tmp"/jfg-instance.* && -d "$JF_TEST_ROOT" && ! -L "$JF_TEST_ROOT" && -O "$JF_TEST_ROOT" ]] ||
+  { echo "Failed to create a fresh private fixture directory" >&2; exit 2; }
+export JF_TEST_ROOT
 cleanup() {
   test -z "${pid:-}" || { kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; }
   rm -rf -- "$JF_TEST_ROOT"
@@ -49,6 +54,9 @@ for key in public restricted; do
   fi
   "$ffmpeg" -nostdin -loglevel error -f lavfi -i "color=c=$color:s=240x360" -frames:v 1 -threads 1 "$JF_TEST_ROOT/$key/Fixture ${key^} (2020)-poster.jpg"
 done
+if [[ ${JF_FIXTURE_SUBTITLE:-0} == 1 ]]; then
+  printf '%s\n' '1' '00:00:00,000 --> 00:00:01,000' 'Synthetic cue one' '' >"$JF_TEST_ROOT/public/Fixture Public (2020).en.srt"
+fi
 # No externally retrieved metadata or plugins needed by fixtures. Only loopback egress is needed.
 HOME="$JF_TEST_ROOT/home" HTTP_PROXY=http://127.0.0.1:1 HTTPS_PROXY=http://127.0.0.1:1 http_proxy=http://127.0.0.1:1 https_proxy=http://127.0.0.1:1 NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost \
   "$dist/jellyfin" --datadir "$JF_TEST_ROOT/data" --configdir "$JF_TEST_ROOT/config" --cachedir "$JF_TEST_ROOT/cache" --logdir "$JF_TEST_ROOT/log" --webdir "$dist/jellyfin-web" --ffmpeg "$ffmpeg" --nonetchange >"$JF_TEST_ROOT/server.log" 2>&1 &

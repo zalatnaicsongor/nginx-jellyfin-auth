@@ -1,0 +1,51 @@
+name: Local gateway acceptance checks
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    container:
+      # Debian 13 for matching glibc/OpenSSL ABI. Upstream multiarch image, x86-64 runner.
+      image: debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
+    steps:
+      - name: Install disposable host tools
+        run: |
+          apt-get update -qq
+          apt-get install -y --no-install-recommends ca-certificates curl git python3 nodejs ffmpeg openssl libicu76 libxml2 libpcre2-8-0 libfontconfig1 libcrypt1 zlib1g libzstd1
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Isolated test and config validation
+        shell: bash
+        run: |
+          set -euo pipefail
+          useradd --create-home gatewaytest
+          d=$(mktemp -d)
+          cp -a . "$d/work"
+          chown -R gatewaytest:gatewaytest "$d"
+          runuser -u gatewaytest -- bash -eu -o pipefail -c '
+            cd "$1/work"
+            tests/tools/fetch-runtime.sh "$1/runtime"
+            export JF_DISTRIBUTION="$1/runtime/jellyfin" JF_NGINX_BIN="$1/runtime/pkg/usr/sbin/nginx"
+            export JF_NJS_MODULE="$1/runtime/pkg/usr/lib/nginx/modules/ngx_http_js_module.so"
+            export PYTHONDONTWRITEBYTECODE=1 TMPDIR="$1/scratch"
+            mkdir -p "$TMPDIR"
+            find tests -name "*.sh" -exec bash -n {} \;
+            python3 -m compileall -q tests benchmarks
+            for test_file in tests/unit/*.mjs; do node "$test_file"; done
+            python3 research/probes/nginx_access.py "$JF_NGINX_BIN" "$JF_NJS_MODULE"
+            python3 tests/integration/capture_bounds.py "$JF_NGINX_BIN" "$JF_NJS_MODULE"
+            python3 tests/integration/trusted_peer.py "$JF_NGINX_BIN" "$JF_NJS_MODULE"
+            python3 review/verify-capture.py
+            python3 review/verify-ingress.py
+            tests/fixture/with-server.sh python3 tests/fixture/verify-origin.py
+            JF_TEST_TLS=1 tests/fixture/with-server.sh tests/fixture/with-gateway.sh python3 tests/integration/check.py
+            JF_TEST_TLS=1 JF_TEST_COOKIE_TTL=2 tests/fixture/with-server.sh tests/fixture/with-gateway.sh python3 tests/integration/expiry.py
+            tests/fixture/with-server.sh python3 tests/integration/outage.py
+            JF_TEST_TLS=1 tests/fixture/with-server.sh tests/fixture/with-gateway.sh python3 tests/integration/hls.py
+            JF_TEST_TLS=1 tests/fixture/with-server.sh tests/fixture/with-gateway.sh python3 review/verify-identity.py
+            JF_TEST_TLS=1 JF_FIXTURE_SUBTITLE=1 tests/fixture/with-server.sh tests/fixture/with-gateway.sh python3 review/verify-stream.py
+            JF_TEST_TLS=1 JF_BENCH_MEDIA=1 tests/fixture/with-server.sh tests/fixture/with-gateway.sh python3 review/verify-transfer.py
+          ' bash "$d"
