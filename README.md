@@ -1,1 +1,0 @@
-# nginx-jellyfin-auth
