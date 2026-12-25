@@ -35,7 +35,11 @@ func (s *sessions) lookup(key string) (browserSession, bool) {
 	}
 	return v, true
 }
-func (s *sessions) forget(key string) { s.Lock(); defer s.Unlock(); delete(s.values, key) }
+func (s *sessions) forget(key string) {
+	s.Lock()
+	defer s.Unlock()
+	delete(s.values, key)
+}
 func (s *sessions) issue(token, userID string) string {
 	s.Lock()
 	defer s.Unlock()
@@ -95,4 +99,67 @@ func sameSite(h http.Header, publicOrigin string) bool {
 func setCookie(h http.Header, key string, age int) {
 	c := &http.Cookie{Name: cookieName, Value: key, Path: "/", MaxAge: age, Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode}
 	h.Add("Set-Cookie", c.String())
+}
+
+// Browser context retains the distinction between same-origin eligibility
+// and a known opaque session. It carries no authority for non-artwork access.
+type browserContext struct {
+	sameOrigin bool
+	key        string
+	session    browserSession
+	known      bool
+}
+
+type cookieUpdate struct {
+	drop, token, user string
+}
+
+func (s *runtimeState) browserContext(h http.Header) browserContext {
+	if s.sessions.ttl == 0 || !sameSite(h, s.public.String()) {
+		return browserContext{}
+	}
+	key := browserID(h)
+	session, known := s.sessions.lookup(key)
+	return browserContext{true, key, session, known}
+}
+
+func (b browserContext) afterPublic(path string) cookieUpdate {
+	if b.sameOrigin && (path == "/users/authenticatebyname" || path == "/users/authenticatewithquickconnect") {
+		return cookieUpdate{drop: b.key}
+	}
+	return cookieUpdate{}
+}
+
+func (b browserContext) afterExplicit(method, path, token, user string) cookieUpdate {
+	if !b.sameOrigin {
+		return cookieUpdate{}
+	}
+	if method == http.MethodPost && path == "/sessions/logout" {
+		return cookieUpdate{drop: b.key}
+	}
+	var update cookieUpdate
+	if b.known && token != b.session.token {
+		update.drop = b.key
+	}
+	matches := b.known && b.session.token == token && b.session.userID == user
+	if readMethod(method) && !matches {
+		update.token, update.user = token, user
+	}
+	return update
+}
+
+// Apply the planned cookie change only after a successful origin response.
+func (s *sessions) apply(res *http.Response, update cookieUpdate) {
+	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		return
+	}
+	if update.drop != "" {
+		s.forget(update.drop)
+		setCookie(res.Header, "", -1)
+	}
+	if update.token != "" {
+		if id := s.issue(update.token, update.user); id != "" {
+			setCookie(res.Header, id, int(s.ttl/time.Second))
+		}
+	}
 }

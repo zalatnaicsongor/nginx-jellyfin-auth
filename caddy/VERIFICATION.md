@@ -1,4 +1,6 @@
-# Caddy candidate verification
+# Caddy candidate verification (original implementation)
+
+For the latest readability-only refactor and its current binary hash, see [refactor verification](../review/caddy-refactor.md). The following records the original implementation, not the current build.
 
 **Linux x86-64 binary:** Caddy v2.11.9, Go 1.26.12, CGO disabled. SHA-256:
 

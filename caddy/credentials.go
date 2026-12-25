@@ -43,96 +43,143 @@ func parseQuery(raw string) (url.Values, error) {
 	}
 	values := url.Values{}
 	for part := range strings.SplitSeq(raw, "&") {
-		if part == "" {
-			continue
-		}
-		name, value, hasEquals := strings.Cut(part, "=")
-		k, e1 := url.QueryUnescape(name)
-		v, e2 := url.QueryUnescape(value)
-		k = strings.ToLower(k)
-		if e1 != nil || e2 != nil || k == "" || !utf8.ValidString(k) || !utf8.ValidString(v) || hasControl(k) || hasControl(v) {
-			return nil, errInvalid
-		}
-		if k == "apikey" || k == "api_key" {
-			if strings.ToLower(name) != k || values.Has(k) || !hasEquals {
-				return nil, errInvalid
+		if part != "" {
+			if err := addQueryField(values, part); err != nil {
+				return nil, err
 			}
 		}
-		values.Add(k, v)
 	}
 	return values, nil
 }
 
+func addQueryField(values url.Values, part string) error {
+	name, value, hasEquals := strings.Cut(part, "=")
+	k, e1 := url.QueryUnescape(name)
+	v, e2 := url.QueryUnescape(value)
+	k = strings.ToLower(k)
+	if e1 != nil || e2 != nil || k == "" || !utf8.ValidString(k) || !utf8.ValidString(v) || hasControl(k) || hasControl(v) {
+		return errInvalid
+	}
+	if (k == "apikey" || k == "api_key") && (strings.ToLower(name) != k || values.Has(k) || !hasEquals) {
+		return errInvalid
+	}
+	values.Add(k, v)
+	return nil
+}
+
 func parseCredentials(h http.Header, q url.Values, raw string, public bool) (credentials, error) {
-	c := credentials{query: raw}
 	header, err := single(h, "Authorization")
+	if err != nil {
+		return credentials{}, err
+	}
+	c, err := parseAuthorization(header, public)
 	if err != nil {
 		return c, err
 	}
-	var fields []string
-	if header != "" {
-		if len(header) > 8192 || len(header) < 14 || !strings.EqualFold(header[:13], "MediaBrowser ") {
-			return c, errInvalid
-		}
-		tail := header[13:]
-		seen := map[string]bool{}
-		for tail != "" {
-			m := authField.FindStringSubmatch(tail)
-			if m == nil || seen[m[1]] {
-				return c, errInvalid
-			}
-			tail = tail[len(m[0]):]
-			if m[3] == "," && tail == "" {
-				return c, errInvalid
-			}
-			name, v := m[1], m[2]
-			seen[name] = true
-			if name == "Token" {
-				if !bearer.MatchString(v) {
-					if public && placeholder(v) {
-						continue
-					}
-					return c, errInvalid
-				}
-				c.token = v
-			}
-			fields = append(fields, name+`="`+v+`"`)
-		}
+	c.query = raw
+	if err := c.mergeQuery(q, public); err != nil {
+		return c, err
 	}
-	if q.Has("api_key") {
+	return c, checkLegacyHeaders(h, c.token, public)
+}
+
+// Preserve client metadata and field order; clients still need their ordinary
+// MediaBrowser header. Only a public prelogin placeholder may be stripped.
+func parseAuthorization(header string, public bool) (credentials, error) {
+	var c credentials
+	if header == "" {
+		return c, nil
+	}
+	if len(header) > 8192 || len(header) < 14 || !strings.EqualFold(header[:13], "MediaBrowser ") {
 		return c, errInvalid
 	}
-	if q.Has("apikey") {
-		qt := q.Get("apikey")
-		switch {
-		case public && placeholder(qt):
-			var kept []string
-			for part := range strings.SplitSeq(raw, "&") {
-				k, _, _ := strings.Cut(part, "=")
-				if !strings.EqualFold(k, "apikey") {
-					kept = append(kept, part)
-				}
-			}
-			c.query = strings.Join(kept, "&")
-		case !bearer.MatchString(qt) || c.token != "" && c.token != qt:
+	seen := map[string]bool{}
+	for tail := header[13:]; tail != ""; {
+		m := authField.FindStringSubmatch(tail)
+		if m == nil || seen[m[1]] {
 			return c, errInvalid
-		case c.token == "":
-			c.token = qt
-			fields = append(fields, `Token="`+qt+`"`)
+		}
+		tail = tail[len(m[0]):]
+		if m[3] == "," && tail == "" {
+			return c, errInvalid
+		}
+		seen[m[1]] = true
+		if err := c.addHeaderField(m[1], m[2], public); err != nil {
+			return c, err
 		}
 	}
+	return c, nil
+}
+
+func (c *credentials) addHeaderField(name, value string, public bool) error {
+	if name == "Token" {
+		if public && placeholder(value) {
+			return nil
+		}
+		if !bearer.MatchString(value) {
+			return errInvalid
+		}
+		c.token = value
+	}
+	field := name + `="` + value + `"`
+	if c.authorization == "" {
+		c.authorization = "MediaBrowser " + field
+	} else {
+		c.authorization += ", " + field
+	}
+	return nil
+}
+
+func (c *credentials) mergeQuery(q url.Values, public bool) error {
+	if q.Has("api_key") {
+		return errInvalid
+	}
+	if !q.Has("apikey") {
+		return nil
+	}
+	qt := q.Get("apikey")
+	if public && placeholder(qt) {
+		c.query = stripAPIKey(c.query)
+		return nil
+	}
+	if !bearer.MatchString(qt) || c.token != "" && c.token != qt {
+		return errInvalid
+	}
+	if c.token == "" {
+		return c.addHeaderField("Token", qt, public)
+	}
+	return nil
+}
+
+func stripAPIKey(raw string) string {
+	var kept []string
+	for part := range strings.SplitSeq(raw, "&") {
+		k, _, _ := strings.Cut(part, "=")
+		if !strings.EqualFold(k, "apikey") {
+			kept = append(kept, part)
+		}
+	}
+	return strings.Join(kept, "&")
+}
+
+// Native clients sometimes repeat the real token in legacy headers. Never
+// forward them or use them as an independent credential.
+func checkLegacyHeaders(h http.Header, token string, public bool) error {
 	for _, name := range []string{"X-Emby-Token", "X-MediaBrowser-Token"} {
-		// Native clients sometimes repeat the real token in legacy headers. Never forward them.
 		vs := h.Values(name)
-		if len(vs) > 1 || len(vs) == 1 && !(public && placeholder(vs[0])) && (c.token == "" || vs[0] != c.token) {
-			return c, errInvalid
+		if len(vs) > 1 {
+			return errInvalid
+		}
+		if len(vs) == 1 && !(public && placeholder(vs[0])) && (token == "" || vs[0] != token) {
+			return errInvalid
 		}
 	}
 	if len(h.Values("X-Emby-Authorization")) != 0 {
-		return c, errInvalid
+		return errInvalid
 	}
-	if len(fields) != 0 {
-		c.authorization = "MediaBrowser " + strings.Join(fields, ", ")
-	}
-	return c, nil
+	return nil
+}
+
+func tokenAuthorization(token string) string {
+	return `MediaBrowser Token="` + token + `"`
 }

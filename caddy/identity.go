@@ -13,69 +13,96 @@ import (
 
 const identityCap = 512 << 10
 
-// Verify a user, not merely a successful HTTP response or a service API key.
-// A failed oracle is different from an invalid session; neither admits a request.
+// Verify a user, not merely a successful HTTP response or service API key.
 func (s *runtimeState) identify(ctx context.Context, token, clientIP string) (string, int) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.origin.String()+"/Users/Me", nil)
 	if err != nil {
-		return "", 503
+		return "", http.StatusServiceUnavailable
 	}
-	s.setIdentityHeaders(req, clientIP, `MediaBrowser Token="`+token+`"`)
+	s.setIdentityHeaders(req, clientIP, tokenAuthorization(token))
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Accept-Encoding", "identity")
-	response, err := s.oracle.Do(req)
+	res, err := s.oracle.Do(req)
 	if err != nil {
-		return "", 503
+		return "", http.StatusServiceUnavailable
 	}
-	defer response.Body.Close()
-	switch response.StatusCode {
+	defer res.Body.Close()
+	return readIdentity(res)
+}
+
+func readIdentity(res *http.Response) (string, int) {
+	// Failure of the oracle is distinct from an invalid session. Neither admits.
+	switch res.StatusCode {
 	case 400, 401, 403, 404:
-		return "", 401
-	case 200:
+		return "", http.StatusUnauthorized
+	case http.StatusOK:
 	default:
-		return "", 503
+		return "", http.StatusServiceUnavailable
 	}
-	media, params, err := mime.ParseMediaType(response.Header.Get("Content-Type"))
-	if err != nil || media != "application/json" || len(params) > 1 || len(params) == 1 && !strings.EqualFold(params["charset"], "utf-8") {
-		return "", 503
+	if !identityContent(res.Header) {
+		return "", http.StatusServiceUnavailable
 	}
-	if ce := response.Header.Get("Content-Encoding"); ce != "" && !strings.EqualFold(ce, "identity") {
-		return "", 503
-	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, identityCap+1))
+	body, err := io.ReadAll(io.LimitReader(res.Body, identityCap+1))
 	if err != nil || len(body) > identityCap || !utf8.Valid(body) {
-		return "", 503
+		return "", http.StatusServiceUnavailable
 	}
 	return decodeIdentity(body)
 }
 
-func decodeIdentity(body []byte) (string, int) {
-	d := json.NewDecoder(bytes.NewReader(body))
-	d.UseNumber()
-	if !uniqueValue(d, 0) {
-		return "", 503
+func identityContent(h http.Header) bool {
+	media, params, err := mime.ParseMediaType(h.Get("Content-Type"))
+	if err != nil || media != "application/json" || len(params) > 1 || len(params) == 1 && !strings.EqualFold(params["charset"], "utf-8") {
+		return false
 	}
-	if _, err := d.Token(); err != io.EOF {
-		return "", 503
-	}
-	var me struct {
-		ID     string `json:"Id"`
-		Policy *struct {
-			Disabled *bool `json:"IsDisabled"`
-		} `json:"Policy"`
-	}
-	if err := json.Unmarshal(body, &me); err != nil {
-		return "", 503
-	}
+	encoding := h.Get("Content-Encoding")
+	return encoding == "" || strings.EqualFold(encoding, "identity")
+}
+
+type userIdentity struct {
+	ID     string `json:"Id"`
+	Policy *struct {
+		Disabled *bool `json:"IsDisabled"`
+	} `json:"Policy"`
+}
+
+func (me userIdentity) enabledID() string {
 	id := strings.ToLower(strings.ReplaceAll(me.ID, "-", ""))
-	if !uuid.MatchString(me.ID) || id == "00000000000000000000000000000000" || me.Policy == nil || me.Policy.Disabled == nil || *me.Policy.Disabled {
-		return "", 401
+	if !uuid.MatchString(me.ID) || id == "00000000000000000000000000000000" {
+		return ""
+	}
+	if me.Policy == nil || me.Policy.Disabled == nil || *me.Policy.Disabled {
+		return ""
+	}
+	return id
+}
+
+func decodeIdentity(body []byte) (string, int) {
+	if !uniqueJSON(body) {
+		return "", http.StatusServiceUnavailable
+	}
+	var me userIdentity
+	if err := json.Unmarshal(body, &me); err != nil {
+		return "", http.StatusServiceUnavailable
+	}
+	id := me.enabledID()
+	if id == "" {
+		return "", http.StatusUnauthorized
 	}
 	return id, 0
 }
 
 // encoding/json normally accepts duplicate keys (including case aliases).
 // Check them before decoding the security-relevant identity fields.
+func uniqueJSON(body []byte) bool {
+	d := json.NewDecoder(bytes.NewReader(body))
+	d.UseNumber()
+	if !uniqueValue(d, 0) {
+		return false
+	}
+	_, err := d.Token()
+	return err == io.EOF
+}
+
 func uniqueValue(d *json.Decoder, depth int) bool {
 	if depth > 40 {
 		return false
@@ -86,27 +113,35 @@ func uniqueValue(d *json.Decoder, depth int) bool {
 	}
 	switch tok {
 	case json.Delim('{'):
-		seen := map[string]bool{}
-		for d.More() {
-			t, err := d.Token()
-			k, ok := t.(string)
-			k = strings.ToLower(k)
-			if err != nil || !ok || seen[k] || !uniqueValue(d, depth+1) {
-				return false
-			}
-			seen[k] = true
-		}
-		end, err := d.Token()
-		return err == nil && end == json.Delim('}')
+		return uniqueObject(d, depth)
 	case json.Delim('['):
-		for d.More() {
-			if !uniqueValue(d, depth+1) {
-				return false
-			}
-		}
-		end, err := d.Token()
-		return err == nil && end == json.Delim(']')
+		return uniqueArray(d, depth)
 	default:
 		return true
 	}
+}
+
+func uniqueObject(d *json.Decoder, depth int) bool {
+	seen := map[string]bool{}
+	for d.More() {
+		t, err := d.Token()
+		k, ok := t.(string)
+		k = strings.ToLower(k)
+		if err != nil || !ok || seen[k] || !uniqueValue(d, depth+1) {
+			return false
+		}
+		seen[k] = true
+	}
+	end, err := d.Token()
+	return err == nil && end == json.Delim('}')
+}
+
+func uniqueArray(d *json.Decoder, depth int) bool {
+	for d.More() {
+		if !uniqueValue(d, depth+1) {
+			return false
+		}
+	}
+	end, err := d.Token()
+	return err == nil && end == json.Delim(']')
 }

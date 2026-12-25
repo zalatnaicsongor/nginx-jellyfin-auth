@@ -65,6 +65,19 @@ tests/fixture/run-caddy-acceptance.sh
 
 The acceptance runner needs Linux x86-64, Python 3, OpenSSL, ffmpeg and the Jellyfin runtime libraries; see [Caddy CI](../.github/workflows/caddy-test.yml). Fixtures are synthetic silent media, private temporary accounts and loopback TLS. Actual unmodified browser journeys are separate from API/transport checks. Do not extrapolate browser results to untested physical TVs, phones, Live TV or arbitrary plugins. HTTP/2 or HTTP/3 extended WebSockets are not certified by an HTTP/1.1 upgrade test.
 
-Start with [handler.go](handler.go) for the actual decision, [routes.go](routes.go) for the entire exception list and [identity.go](identity.go) for identity interpretation. [credentials.go](credentials.go) canonicalizes user bearer carriers; [sessions.go](sessions.go) holds the narrow artwork state; [assets.go](assets.go) serves the verified client files; [module.go](module.go) provisions the Caddy handler and enforces the connection trust boundary. The original [threat model](../THREAT_MODEL.md) still applies.
+The request path is deliberately short, with small functions at each trust boundary:
+
+| File | Responsibility |
+|---|---|
+| [handler.go](handler.go) | Ingress orchestration: validate, serve verified static files, admit, limit upload, proxy. |
+| [admission.go](admission.go) | Classify public/private requests and verify the chosen user credential. The identity lookup is injected as a function in the private admission tests. |
+| [credentials.go](credentials.go), [routes.go](routes.go) | Canonical credentials and exact public/artwork exceptions. |
+| [identity.go](identity.go) | Bounded `/Users/Me` probe and enabled-user response interpretation. |
+| [sessions.go](sessions.go) | Artwork-only browser context, cookie-update plans and bounded session state. |
+| [transport.go](transport.go) | Sanitized native-proxy request, checked fixed-origin transport and safe response headers. Caddy streams the bytes. |
+| [assets.go](assets.go) | Immutable exact static-file manifest and file serving. |
+| [config.go](config.go), [ingress.go](ingress.go), [module.go](module.go) | Configuration validation, connection trust, request limits and Caddy module lifecycle. |
+
+The original [threat model](../THREAT_MODEL.md) still applies. Read the [refactor review](../review/caddy-refactor.md) for before-and-after function size and regression evidence.
 
 Local Caddy-specific results and the exact binary hash: [verification](VERIFICATION.md).

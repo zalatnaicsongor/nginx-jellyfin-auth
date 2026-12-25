@@ -60,3 +60,25 @@ func TestEarlyHintsAndTrailers(t *testing.T) {
 		t.Fatal("unexpected response serialization")
 	}
 }
+
+func TestPrivateProxyRequest(t *testing.T) {
+	r := httptest.NewRequest("GET", "/Videos/id?ApiKey="+tokenA, nil)
+	r.Header.Set("Authorization", tokenAuthorization(tokenA))
+	r.Header.Set("Cookie", "private-cookie")
+	r.Header.Set("Referer", "https://example.test/?ApiKey="+tokenA)
+	r.Header.Set("CF-Connecting-IP", "forged")
+	r.Header.Set("Range", "bytes=0-127")
+	r.Header.Set("Upgrade", "websocket")
+	r.Header.Set("Sec-WebSocket-Protocol", "test")
+	d := decision{ip: "192.0.2.3", cred: credentials{query: r.URL.RawQuery, token: tokenA, authorization: tokenAuthorization(tokenA)}}
+	out := privateProxyRequest(r, d)
+	if out.URL.RawQuery != "" || out.RequestURI != "/Videos/id" || out.Header.Get("Authorization") != "" || out.Header.Get("Cookie") != "" || out.Header.Get("Referer") != "" || out.Header.Get("CF-Connecting-IP") != "" {
+		t.Fatal("secret or trust data remained in logging-facing request")
+	}
+	if out.Header.Get("Range") != "bytes=0-127" || out.Header.Get("Upgrade") != "websocket" || out.Header.Get("Sec-WebSocket-Protocol") != "test" {
+		t.Fatal("application or upgrade headers lost")
+	}
+	if r.URL.RawQuery == "" || out.Context().Value(decisionKey{}) != d {
+		t.Fatal("lost input or checked authority")
+	}
+}
