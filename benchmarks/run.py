@@ -15,7 +15,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"tests"/"integration")
 from support import auth, load, loopback, request, require, run_safely, stream  # noqa: E402
 
 
-def process_usage(pidfile):
+def process_usage(pidfile, single_process_ok=False):
     """Sample exact nginx master/workers if the launcher exposes a PID file; no host-wide estimates."""
     if not pidfile:
         return None
@@ -32,7 +32,7 @@ def process_usage(pidfile):
                     fields=stat.read_text().rsplit(")",1)[1].split()
                     if int(fields[1])==p: children.append(stat.parent.name)
                 except (OSError,ValueError,IndexError): continue
-        if not children: return None  # don't quietly report only master use
+        if not children and not single_process_ok: return None  # NGINX expects workers
         files += [Path("/proc")/c for c in children]
         cpu = 0; rss=0
         for proc in files:
@@ -48,10 +48,11 @@ def main():
     root, f = load()
     urls = {"baseline":os.environ["JF_BASELINE"]}
     if os.environ.get("JF_STRICT_GATEWAY"):urls["strict_gateway"]=os.environ["JF_STRICT_GATEWAY"]
+    if os.getenv("JF_NGINX_GATEWAY"):urls["nginx_gateway"]=os.environ["JF_NGINX_GATEWAY"]
     urls["gateway"]=os.environ["JF_GATEWAY"]
     [loopback(x) for x in urls.values()]
     require(len(set([f["origin"],*urls.values()]))==len(urls)+1, "distinct fixture listeners required")
-    require(loopback(urls["baseline"]).scheme==loopback(urls["gateway"]).scheme,"baseline/gateway protocol mismatch")
+    require(len({loopback(x).scheme for x in urls.values()})==1,"baseline/gateway protocol mismatch")
     item=f["items"]["public"]; path=stream(item)
     size=next((root/"public").glob("*.mp4")).stat().st_size
     require(size >= 2<<20,"set JF_BENCH_MEDIA=1 for meaningful throughput samples")
@@ -59,7 +60,7 @@ def main():
     result={"fixture":"18 s synthetic 1280x720 H.264 AVC; no audio","size_bytes":size,
             "platform":platform.machine(),"python":platform.python_version(),"n_cpu_visible":os.cpu_count(),
             "clock":"perf_counter_ns","connection":"fresh TCP per request","warmup_requests_per_listener":2,
-            "baseline":"same NGINX media proxy without njs authorization","workloads":[]}
+            "baseline":"plain Caddy media proxy" if os.getenv("JF_TEST_IMPLEMENTATION")=="caddy" else "same NGINX media proxy without njs authorization","protocol":loopback(urls["gateway"]).scheme,"workloads":[]}
     def one(name, mode, i):
         h=auth(account[i%2]); expected=size
         if mode=="seek_64k":
@@ -82,13 +83,14 @@ def main():
             cpu={k:0. for k in urls}; rss={k:[] for k in urls}; measured_cpu={k:True for k in urls}
             for repeat in range(2):
                 for name in (list(urls) if repeat==0 else list(reversed(urls))):
-                    pidfile=os.environ.get("JF_"+name.upper()+"_NGINX_PID_FILE")
-                    before=process_usage(pidfile)
+                    pidfile=os.environ.get("JF_"+name.upper()+"_PID_FILE") or os.environ.get("JF_"+name.upper()+"_NGINX_PID_FILE")
+                    one_proc=os.getenv("JF_TEST_IMPLEMENTATION")=="caddy" and name in ("baseline","gateway")
+                    before=process_usage(pidfile,one_proc)
                     tic=time.perf_counter()
                     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
                         samples[name]+=list(pool.map(lambda i:one(name,mode,i),range(n//2)))
                     wall[name]+=(time.perf_counter()-tic)
-                    after=process_usage(pidfile)
+                    after=process_usage(pidfile,one_proc)
                     if before and after:
                         cpu[name]+=after["cpu_seconds"]-before["cpu_seconds"]; rss[name]+=[before["sum_rss_mib"],after["sum_rss_mib"]]
                     else: measured_cpu[name]=False
@@ -98,7 +100,7 @@ def main():
                     req_per_sec=round(len(values)/wall[name],1),mib_per_sec=round(sum(sizes)/(1024**2)/wall[name],1),
                     ttfb_p50_ms=round(statistics.median(tt),2),ttfb_p95_ms=round(pct95(tt),2),
                     total_p50_ms=round(statistics.median(tot),2),total_p95_ms=round(pct95(tot),2),
-                    nginx_cpu_s=round(cpu[name],3) if measured_cpu[name] else None,
+                    proxy_cpu_s=round(cpu[name],3) if measured_cpu[name] else None,
                     max_sampled_sum_rss_mib=round(max(rss[name]),2) if rss[name] else None))
     print(json.dumps(result,indent=2,sort_keys=True))
 

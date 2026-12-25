@@ -8,6 +8,7 @@ import secrets
 import socket
 import ssl
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -58,15 +59,25 @@ def main():
             with socket.socket() as sock:
                 sock.bind(('127.0.0.1',0));port=sock.getsockname()[1]
             runtime=work/'runtime'
-            render=['python3',str(root/'nginx'/'render.py'),'--origin',f'http://127.0.0.1:{server.server_port}','--listen',f'127.0.0.1:{port}','--runtime',str(runtime),'--module',os.environ['JF_NJS_MODULE'],'--tls-cert',str(cert),'--tls-key',str(key),'--public-host',HOST,'--trusted-proxy','127.0.0.1/32']
-            subprocess.run(render,stdout=subprocess.DEVNULL,check=True)
-            config=runtime/'nginx.conf'; before=config.read_bytes(); mode=runtime.stat().st_mode
-            second=subprocess.run(render,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-            require(second.returncode!=0 and config.read_bytes()==before and runtime.stat().st_mode==mode,'refuses existing populated runtime without changes')
-            print('PASS renderer will not overwrite a populated runtime')
-            argv=[os.environ['JF_NGINX_BIN'],'-p',str(runtime)+'/','-c',str(runtime/'nginx.conf'),'-e','stderr']
-            subprocess.run(argv+['-t'],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-            proc=subprocess.Popen(argv,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            site=None
+            if os.environ.get("JF_TEST_IMPLEMENTATION")=="caddy":
+                sys.path.insert(0,str(root/"tests"/"fixture"))
+                from caddy_fixture import CaddySite
+                site=CaddySite(runtime,f"http://127.0.0.1:{server.server_port}",(cert,cert,key),port,
+                               site_host=HOST,public_origin="https://"+HOST,trusted_peer=True)
+                site.start();proc=site.proc
+                # Caddy uses an operator Caddyfile, not the NGINX-specific renderer.
+                print("PASS actual Caddy trusted-peer config validated")
+            else:
+                render=['python3',str(root/'nginx'/'render.py'),'--origin',f'http://127.0.0.1:{server.server_port}','--listen',f'127.0.0.1:{port}','--runtime',str(runtime),'--module',os.environ['JF_NJS_MODULE'],'--tls-cert',str(cert),'--tls-key',str(key),'--public-host',HOST,'--trusted-proxy','127.0.0.1/32']
+                subprocess.run(render,stdout=subprocess.DEVNULL,check=True)
+                config=runtime/'nginx.conf'; before=config.read_bytes(); mode=runtime.stat().st_mode
+                second=subprocess.run(render,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+                require(second.returncode!=0 and config.read_bytes()==before and runtime.stat().st_mode==mode,'refuses existing populated runtime without changes')
+                print('PASS renderer will not overwrite a populated runtime')
+                argv=[os.environ['JF_NGINX_BIN'],'-p',str(runtime)+'/','-c',str(runtime/'nginx.conf'),'-e','stderr']
+                subprocess.run(argv+['-t'],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+                proc=subprocess.Popen(argv,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
             try:
                 for _ in range(100):
                     try:
@@ -94,7 +105,8 @@ def main():
                 require(status==502 and 'location' not in h,'non-local upstream redirect blocked')
                 print('PASS non-local upstream redirect denied')
             finally:
-                proc.terminate();proc.wait(timeout=10)
+                if site is not None:site.stop()
+                else:proc.terminate();proc.wait(timeout=10)
     finally:
         server.shutdown();server.server_close();thread.join(timeout=3)
 

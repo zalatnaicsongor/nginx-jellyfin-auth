@@ -1,0 +1,44 @@
+name: Compiled Caddy gateway acceptance
+on:
+  push:
+    branches: [caddy]
+  pull_request:
+    paths: ['caddy/**', 'tests/**', 'review/**', '.github/workflows/caddy-test.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    container:
+      image: debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
+    steps:
+      - name: Install disposable host tools
+        run: |
+          apt-get update -qq
+          apt-get install -y --no-install-recommends ca-certificates curl git make python3 ffmpeg openssl libicu76 libxml2 libpcre2-8-0 libfontconfig1 libcrypt1 zlib1g libzstd1
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Build exact Go module and run real fixture acceptance
+        shell: bash
+        run: |
+          set -euo pipefail
+          useradd --create-home gatewaytest
+          d=$(mktemp -d)
+          cp -a . "$d/work"
+          chown -R gatewaytest:gatewaytest "$d"
+          runuser -u gatewaytest -- bash -eu -o pipefail -c '
+            cd "$1/work"
+            tests/tools/fetch-caddy-runtime.sh "$1/runtime"
+            export PATH="$1/runtime/go/bin:$PATH" GOTOOLCHAIN=local
+            export GOCACHE="$1/go-cache" GOMODCACHE="$1/go-mod-cache"
+            export JF_DISTRIBUTION="$1/runtime/jellyfin" TMPDIR="$1/scratch"
+            export PYTHONDONTWRITEBYTECODE=1
+            mkdir -p "$TMPDIR"
+            find tests -name "*.sh" -exec bash -n {} \;
+            python3 -m compileall -q tests review benchmarks
+            (cd caddy && go mod verify && make build && make test check)
+            tests/fixture/run-caddy-acceptance.sh
+          ' bash "$d"

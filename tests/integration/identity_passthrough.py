@@ -55,25 +55,34 @@ def main():
     repo=Path(__file__).resolve().parents[2]
     with tempfile.TemporaryDirectory(prefix="jfg-generic-") as work, http.server.ThreadingHTTPServer(("127.0.0.1",0),Origin) as srv:
         thread=threading.Thread(target=srv.serve_forever,daemon=True);thread.start()
-        p=None
+        p=None; caddy_site=None; previous_ca=os.environ.get('JF_GATEWAY_CA')
         try:
             root=Path(work);assets=root/"web";assets.mkdir()
             (assets/"index.html").write_text("<html>fixture</html>")
             (assets/"fixture.js").write_text("/* fixture asset */")
             with socket.socket() as sock:sock.bind(("127.0.0.1",0));port=sock.getsockname()[1]
-            gate=f"http://127.0.0.1:{port}";runtime=root/"runtime"
-            subprocess.run([sys.executable,str(repo/"nginx/render.py"),
-              "--origin",f"http://127.0.0.1:{srv.server_port}","--listen",f"127.0.0.1:{port}","--runtime",str(runtime),
-              "--module",os.environ["JF_NJS_MODULE"],"--web-root",str(assets)],check=True,stdout=subprocess.DEVNULL)
-            argv=[os.environ["JF_NGINX_BIN"],"-p",str(runtime)+"/","-c",str(runtime/"nginx.conf"),"-e","stderr"]
-            subprocess.run(argv+["-t"],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-            p=subprocess.Popen(argv,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-            for _ in range(100):
-                require(p.poll() is None,"local test gateway exited")
-                try:
-                    with socket.create_connection(("127.0.0.1",port),.1):break
-                except OSError:time.sleep(.05)
-            else:raise AssertionError("gateway did not listen")
+            runtime=root/"runtime"
+            if os.environ.get("JF_TEST_IMPLEMENTATION")=="caddy":
+                sys.path.insert(0,str(repo/"tests"/"fixture"))
+                from caddy_fixture import CaddySite,certificates
+                caddy_site=CaddySite(runtime,f"http://127.0.0.1:{srv.server_port}",
+                                     certificates(root),port,web_root=assets)
+                caddy_site.start()
+                gate=caddy_site.url;os.environ["JF_GATEWAY_CA"]=str(caddy_site.ca)
+            else:
+                gate=f"http://127.0.0.1:{port}";runtime=root/"runtime"
+                subprocess.run([sys.executable,str(repo/"nginx/render.py"),
+                  "--origin",f"http://127.0.0.1:{srv.server_port}","--listen",f"127.0.0.1:{port}","--runtime",str(runtime),
+                  "--module",os.environ["JF_NJS_MODULE"],"--web-root",str(assets)],check=True,stdout=subprocess.DEVNULL)
+                argv=[os.environ["JF_NGINX_BIN"],"-p",str(runtime)+"/","-c",str(runtime/"nginx.conf"),"-e","stderr"]
+                subprocess.run(argv+["-t"],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+                p=subprocess.Popen(argv,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+                for _ in range(100):
+                    require(p.poll() is None,"local test gateway exited")
+                    try:
+                        with socket.create_connection(("127.0.0.1",port),.1):break
+                    except OSError:time.sleep(.05)
+                else:raise AssertionError("gateway did not listen")
             public=[("GET","/System/Info/Public"),("GET","/System/Ping"),("POST","/System/Ping"),
                     ("GET","/GetUtcTime"),("GET","/Users/Public"),("GET","/QuickConnect/Enabled"),
                     ("GET","/Branding/Configuration"),("GET","/Branding/Css"),("GET","/Branding/Css.css"),
@@ -132,6 +141,9 @@ def main():
             require(logs and not any(t.encode() in p.read_bytes() for t in (TOKEN,OTHER,DISABLED,SERVICE,OUTAGE,MALFORMED,LARGE) for p in logs),"no fixture credential in proxy log")
             print("PASS local gateway log sinks exclude fixture credentials")
         finally:
+            if caddy_site is not None:caddy_site.stop()
+            if previous_ca is None:os.environ.pop('JF_GATEWAY_CA',None)
+            else:os.environ['JF_GATEWAY_CA']=previous_ca
             if p is not None:p.terminate();p.wait(timeout=5)
             srv.shutdown();thread.join(timeout=3)
 if __name__=="__main__":run_safely(main)

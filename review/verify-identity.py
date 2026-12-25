@@ -60,7 +60,7 @@ def main():
     status,_,_,*_=request(gateway,path,{'Cookie':'__Host-jfgw='+restricted,'Sec-Fetch-Site':'same-origin','Sec-Fetch-Mode':'no-cors'})
     require(status==200,'second valid browser user reads allowed artwork')
     print('PASS separate opaque browser sessions for real user credentials')
-    runtime=Path(os.environ['JF_GATEWAY_NGINX_PID_FILE']).parent
+    runtime=Path(os.environ['JF_GATEWAY_RUNTIME'])
     logs=[p for p in runtime.rglob('*') if p.is_file() and (p.suffix=='.log' or p.name=='stderr')]
     secrets=(opaque,restricted,account['token'],rival['token'])
     require(logs and not any(s.encode() in p.read_bytes() for p in logs for s in secrets),'no bearer or cookie in gateway log sinks')

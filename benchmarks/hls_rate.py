@@ -10,6 +10,7 @@ def main():
     _,f=load(); user=f["accounts"]["viewer"];item=f["items"]["public"]["id"]
     urls={"baseline":os.environ["JF_BASELINE"]}
     if os.environ.get("JF_STRICT_GATEWAY"):urls["strict_gateway"]=os.environ["JF_STRICT_GATEWAY"]
+    if os.getenv("JF_NGINX_GATEWAY"):urls["nginx_gateway"]=os.environ["JF_NGINX_GATEWAY"]
     urls["gateway"]=os.environ["JF_GATEWAY"]
     def child(base,parent,ref):
         u=urlsplit(urljoin(base+parent,ref));o=loopback(base)

@@ -30,7 +30,8 @@ def main():
         srv.media=0
         repo=Path(__file__).resolve().parents[2]
         try:
-            subprocess.run([str(repo/"tests/fixture/with-gateway.sh"),sys.executable,__file__,"worker"],
+            wrapper="with-caddy.sh" if os.environ.get("JF_TEST_IMPLEMENTATION")=="caddy" else "with-gateway.sh"
+            subprocess.run([str(repo/"tests/fixture"/wrapper),sys.executable,__file__,"worker"],
                            check=True,env={**os.environ,"JF_TEST_DECISION_FIXTURE_ORIGIN":stub})
             require(srv.decisions > 0 and srv.media==0,"decision must be consulted; media must not be forwarded")
             print("PASS validation outage denied; available media origin received zero requests")

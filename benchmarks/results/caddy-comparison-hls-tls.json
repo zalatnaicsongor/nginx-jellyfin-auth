@@ -1,0 +1,1 @@
+{"format": "TS", "requests_on_prepared_parts": {"baseline": {"bytes": 32726288, "rate_per_second": 130.97, "requests": 24, "seconds": 0.183}, "gateway": {"bytes": 32726288, "rate_per_second": 81.73, "requests": 24, "seconds": 0.294}, "nginx_gateway": {"bytes": 32726288, "rate_per_second": 77.65, "requests": 24, "seconds": 0.309}}, "workers": 2}

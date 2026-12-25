@@ -14,6 +14,7 @@ def main():
     if sys.argv[1:]==["worker"]:
         urls={"baseline":os.environ["JF_BASELINE"]}
         if os.getenv("JF_STRICT_GATEWAY"):urls["strict_gateway"]=os.environ["JF_STRICT_GATEWAY"]
+        if os.getenv("JF_NGINX_GATEWAY"):urls["nginx_gateway"]=os.environ["JF_NGINX_GATEWAY"]
         urls["gateway"]=os.environ["JF_GATEWAY"]
         path=stream(f["items"]["public"]); head={**auth(f["accounts"]["viewer"]),"Range":"bytes=0-63"}
         # Tell the ephemeral local test observer explicitly where the boundary falls.
@@ -26,6 +27,7 @@ def main():
         return
     original=loopback(f["origin"]); names=["baseline","gateway"]
     if os.getenv("JF_TEST_STRICT_ROOT"):names.append("strict_gateway")
+    if os.getenv("JF_TEST_NGINX_ROOT"):names.append("nginx_gateway")
     cases={k:collections.Counter() for k in names}
     class Observer(http.server.BaseHTTPRequestHandler):
         def log_message(self,*a): pass
@@ -52,13 +54,18 @@ def main():
     with http.server.ThreadingHTTPServer(("127.0.0.1",0),Observer) as s:
         s.phase="baseline";threading.Thread(target=s.serve_forever,daemon=True).start()
         try:
-            cmd=[str(repo/"tests/fixture/with-gateway.sh")]
+            wrapper="with-caddy.sh" if os.getenv("JF_TEST_IMPLEMENTATION")=="caddy" else "with-gateway.sh"
+            cmd=[str(repo/"tests/fixture"/wrapper)]
             if os.getenv("JF_TEST_STRICT_ROOT"):cmd+=[str(repo/"tests/fixture/with-strict-comparison.sh")]
+            if os.getenv("JF_TEST_NGINX_ROOT"):cmd+=[str(repo/"tests/fixture/with-nginx-comparison.sh")]
             subprocess.run(cmd+[sys.executable,__file__,"worker"],
                                 env={**os.environ,"JF_TEST_DECISION_FIXTURE_ORIGIN":f"http://127.0.0.1:{s.server_port}"},check=True)
             require(all(cases[k]["media"]==5 for k in cases),"expected all media reads at observer")
             require(cases["gateway"]["current_user_lookup"]==5 and cases["gateway"]["item_lookup"]==0,
                     "identity-only should make one fresh user lookup, no item lookup, per admitted range")
+            if "nginx_gateway" in cases:
+                require(cases["nginx_gateway"]["current_user_lookup"]==5 and cases["nginx_gateway"]["item_lookup"]==0,
+                        "NGINX identity comparison also performs exactly one current-user lookup")
             if "strict_gateway" in cases:
                 require(cases["strict_gateway"]["current_user_lookup"]==5 and cases["strict_gateway"]["item_lookup"]==5,
                         "strict comparison should make its user and item checks")
