@@ -66,3 +66,5 @@ tests/fixture/run-caddy-acceptance.sh
 The acceptance runner needs Linux x86-64, Python 3, OpenSSL, ffmpeg and the Jellyfin runtime libraries; see [Caddy CI](../.github/workflows/caddy-test.yml). Fixtures are synthetic silent media, private temporary accounts and loopback TLS. Actual unmodified browser journeys are separate from API/transport checks. Do not extrapolate browser results to untested physical TVs, phones, Live TV or arbitrary plugins. HTTP/2 or HTTP/3 extended WebSockets are not certified by an HTTP/1.1 upgrade test.
 
 Start with [handler.go](handler.go) for the actual decision, [routes.go](routes.go) for the entire exception list and [identity.go](identity.go) for identity interpretation. [credentials.go](credentials.go) canonicalizes user bearer carriers; [sessions.go](sessions.go) holds the narrow artwork state; [assets.go](assets.go) serves the verified client files; [module.go](module.go) provisions the Caddy handler and enforces the connection trust boundary. The original [threat model](../THREAT_MODEL.md) still applies.
+
+Local Caddy-specific results and the exact binary hash: [verification](VERIFICATION.md).
