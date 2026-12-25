@@ -1,6 +1,6 @@
-/* NGINX+njs access controller. Policy checks live in policy.js. */
+/* Identity-only NGINX+njs gateway: one current-user verification per private request. */
 import settings from './settings.js';
-import policy from './policy.js';
+import {publicRoute,cookieArtwork} from './routes.js';
 import {rawHeader,parsePath,query,credential,jsonUnique,cookie,uuid} from './request.js';
 import crypto from 'crypto';
 
@@ -8,7 +8,6 @@ const DIGEST = value => crypto.createHash('sha256').update(value).digest('hex');
 const isJSON = value => typeof value==='string' && /^application\/json(?:\s*;\s*charset\s*=\s*utf-8)?$/i.test(value);
 const plain = value => !value || value.toLowerCase()==='identity';
 const deny = (r,status) => {r.return(status);};
-const own = (o,k) => Object.prototype.hasOwnProperty.call(o,k);
 
 function sameOrigin(r) {
     // Headers alone aren't authentication; this only gates use of an already
@@ -39,11 +38,11 @@ function cookieState(id) {
     if(!v || typeof v.token!=='string' || uuid(v.id)!==v.id || DIGEST(v.token)!==v.digest) return null;
     return v;
 }
-async function metadata(r,path,token) {
-    // Caller constructs only fixed internal resource paths from validated UUIDs.
+async function currentUser(r,token) {
+    // Fixed trusted endpoint, never a caller-selected URL or resource.
     let response;
     try {
-        response=await ngx.fetch(settings.origin+path, {method:'GET', verify:true,
+        response=await ngx.fetch(settings.origin+'/Users/Me', {method:'GET', verify:true,
             max_response_body_size:settings.metadataCap, headers:{
                 Authorization:'MediaBrowser Token="'+token+'"',
                 Host:settings.authority,
@@ -54,18 +53,13 @@ async function metadata(r,path,token) {
                 Accept:'application/json','Accept-Encoding':'identity'
             }});
     } catch {return {failure:true};}
-    if(response.status===401||response.status===403||response.status===404)return {denied:true};
+    if(response.status===400||response.status===401||response.status===403||response.status===404)return {denied:true};
     if(response.status!==200 || !isJSON(response.headers.get('Content-Type')) || !plain(response.headers.get('Content-Encoding')))return {failure:true};
     try {
         const data=jsonUnique(await response.text(),settings.metadataCap);
         if(!data || Array.isArray(data) || typeof data!=='object')return {failure:true};
         return {data};
     } catch {return {failure:true};}
-}
-function jobRecord(session) {
-    if(!session)return null;
-    const x=ngx.shared.jobs.get(session);
-    return typeof x==='string'?JSON.parse(x):null;
 }
 function setCandidate(r, identity, token, oldId, oldState) {
     if(!settings.cookies || !sameOrigin(r) || (r.method!=='GET'&&r.method!=='HEAD'))return;
@@ -74,95 +68,62 @@ function setCandidate(r, identity, token, oldId, oldState) {
     r.variables.jfg_cookie_candidate=JSON.stringify({id:identity.id,digest:identity.digest,token});
 }
 async function access(r) {
-    // These are also initialized in the renderer; no trust in supplied headers.
     try {
         if(!entry(r))return deny(r,403);
         if(rawHeader(r,'X-HTTP-Method-Override')!==null || rawHeader(r,'X-Method-Override')!==null ||
            rawHeader(r,'X-HTTP-Method')!==null)return deny(r,400);
-        const path=parsePath(r.variables.request_uri,r.uri);
-        const args=query(r.variables.request_uri);
-        const route=policy.classify(r.method,path,args);
-        if(!route)return deny(r,403);
-        const creds=credential(r,args);
+        const target=r.variables.request_uri;
+        if(!target||target.length>32768||!target.startsWith('/'))return deny(r,400);
+        // Only exact canonical paths may be anonymous public exceptions or cookie
+        // artwork reads. Unusual *explicitly authenticated* API paths remain
+        // upstream's responsibility, not an independently maintained route table.
+        let path=null;
+        try {path=parsePath(target,r.uri);} catch {}
+        const args=query(target);
+        const publicKind=publicRoute(r.method,path,args);
+        const creds=credential(r,args,!!publicKind);
         r.variables.jfg_auth=creds.canonical||'';
-        const oldId=settings.cookies?cookie(r):null;
-        const oldState=oldId?cookieState(oldId):null;
-        if(route.kind==='public') {
-            // Public methods are explicit, not arbitrary pre-authenticated APIs.
-            if(route.action==='login' && sameOrigin(r) && oldId)r.variables.jfg_cookie_delete=oldId;
-            return; // narrowly reviewed bootstrap operations only
+        // Never forward the browser's opaque cookie and never prefer it over an
+        // explicit bearer. Malformed/duplicate cookies cannot be used for fallback.
+        let oldId=null,oldState=null;
+        if(settings.cookies)try {oldId=cookie(r);oldState=cookieState(oldId);} catch {}
+        if(publicKind) {
+            if(creds.stripQuery) {
+                // Precise audited bootstrap only: remove the literal placeholder
+                // credential while retaining any legitimate sizing fields.
+                const slice=target.indexOf('?');
+                r.variables.args=target.slice(slice+1).split('&').filter(pair=>pair.split('=')[0].toLowerCase()!=='apikey').join('&');
+            }
+            if(publicKind==='login'&&sameOrigin(r)&&oldId)r.variables.jfg_cookie_delete=oldId;
+            return;
         }
         let token=creds.token;
         const cookieOnly=!token;
         if(cookieOnly) {
-            if(!settings.cookies || !route.cookie ||
-               (r.method!=='GET'&&r.method!=='HEAD') || !sameOrigin(r) || !oldState) return deny(r,401);
+            if(!settings.cookies||!cookieArtwork(r.method,path,args)||!sameOrigin(r)||!oldState)return deny(r,401);
             token=oldState.token;
             r.variables.jfg_auth='MediaBrowser Token="'+token+'"';
         }
         if(!token)return deny(r,401);
         const digest=DIGEST(token);
-        if(!cookieOnly&&oldState&&oldState.digest!==digest) {
-            // Ambient stale *valid* alternate identity is not a second authority.
-            // A successful explicit password-login or logout clears the old session.
-            return deny(r,403);
+        // /Users/Me, not presence of ApiKey or a mere 2xx, establishes a current
+        // user (not a server API key). Fresh for every protected request.
+        const result=await currentUser(r,token);
+        if(!result.data)return deny(r,result.failure?503:401);
+        const me=result.data,userId=uuid(me.Id);
+        if(!userId||!me.Policy||me.Policy.IsDisabled!==false)return deny(r,401);
+        if(cookieOnly&&(oldState.id!==userId||oldState.digest!==digest))return deny(r,401);
+        const logout=r.method==='POST'&&path&&path.toLowerCase()==='/sessions/logout';
+        if(logout&&sameOrigin(r)&&oldId)r.variables.jfg_cookie_delete=oldId;
+        if(!cookieOnly&&!logout) {
+            // A successful explicit identity supersedes a stale browser cookie;
+            // it is independently verified and is the only forwarded authority.
+            if(oldState&&oldState.digest!==digest&&sameOrigin(r))r.variables.jfg_cookie_delete=oldId;
+            setCandidate(r,{id:userId,digest},token,oldId,oldState);
         }
-        // njs 1.0.3's deferred access body-reader is scheduled at the first
-        // access invocation. Start a required bounded read before any metadata
-        // fetch/async continuation, otherwise it may never be scheduled.
-        let requestBody=null;
-        if(route.kind==='playback'&&r.method==='POST'||route.kind==='report') {
-            if(route.phase==='ping'||route.phase==='cleanup') {
-                const reportBody=await r.readRequestText();
-                if(reportBody&&reportBody.length!==0)return deny(r,400);
-            } else {
-                if(!isJSON(rawHeader(r,'Content-Type'))||!plain(rawHeader(r,'Content-Encoding')))return deny(r,400);
-                requestBody=jsonUnique(await r.readRequestText(),settings.metadataCap);
-            }
-        }
-        const identityResult=await metadata(r,'/Users/Me',token);
-        if(!identityResult.data)return deny(r,identityResult.failure?503:401);
-        const me=identityResult.data;
-        const userId=uuid(me.Id);
-        if(!userId || !me.Policy || me.Policy.IsDisabled!==false)return deny(r,401);
-        if(cookieOnly&&(oldState.id!==userId || oldState.digest!==digest))return deny(r,401);
-        const identity={id:userId,digest,me};
-        if(route.ownUser && route.ownUser!==userId)return deny(r,403);
-        if(own(args,'userid') && uuid(args.userid)!==userId)return deny(r,403);
-        if(route.kind==='media'||route.kind==='playback') {
-            if(!route.id || uuid(route.id)!==route.id)return deny(r,403);
-            // Item lookup validates exact user's visibility; scoped source metadata is
-            // needed for local playback and sidecar selection. No fresh PlaySessionId is used.
-            const itemResult=await metadata(r,'/Items/'+route.id+'?Fields=MediaSources,MediaStreams',token);
-            if(!itemResult.data)return deny(r,itemResult.failure?503:403);
-            if(route.kind==='playback') {
-                if(!policy.allowPlaybackRequest(route,itemResult.data,identity,requestBody))return deny(r,403);
-                r.variables.jfg_capture=JSON.stringify({item:route.id,id:userId,digest});
-            } else {
-                const session=jobRecord(route.session);
-                if(!policy.allowItem(route,itemResult.data,identity,null,session))return deny(r,403);
-            }
-        } else if(route.kind==='report') {
-            let resource,binding;
-            if(route.phase==='ping'||route.phase==='cleanup') {
-                binding=jobRecord(route.session);
-                resource=policy.reportResource(route,null,binding);
-            } else {
-                resource=policy.reportResource(route,requestBody);
-                binding=resource?jobRecord(resource.session):null;
-            }
-            if(!resource||uuid(resource.id)!==resource.id)return deny(r,403);
-            const itemResult=await metadata(r,'/Items/'+resource.id+'?Fields=MediaSources,MediaStreams',token);
-            if(!itemResult.data)return deny(r,itemResult.failure?503:403);
-            if(!policy.allowReport(resource,itemResult.data,identity,binding))return deny(r,403);
-        } else if(route.kind!=='api')return deny(r,403);
-        if(route.action==='logout' && sameOrigin(r) && oldId)r.variables.jfg_cookie_delete=oldId;
-        if(!cookieOnly && route.action!=='logout')setCandidate(r,identity,token,oldId,oldState);
-        // All private checks passed; implicit allow in JS access phase is intentional here.
-    } catch {
-        // Never log raw request data. Any exception in the access path denies.
-        return deny(r,403);
-    }
+        // All ordinary authenticated API/action/resource decisions remain Jellyfin's.
+        // No item lookup, source/session binding, PlaybackInfo processing or cache.
+    } catch {return deny(r,403);}
 }
 function addCookie(r,value) {
     let v=r.headersOut['Set-Cookie'];
@@ -189,64 +150,15 @@ function headers(r) {
         // If state cannot be stored, no new browser authorization is issued.
     }
 }
-function playbackHeaders(r) {
-    headers(r);
-    const length=r.headersOut['Content-Length'];
-    // Capture only when upstream has actually produced ordinary, bounded JSON.
-    if(r.status!==200||!r.variables.jfg_capture||
-       !isJSON(r.headersOut['Content-Type'])||!plain(r.headersOut['Content-Encoding'])||
-       (length!==undefined&&(!/^\d+$/.test(String(length))||Number(length)>settings.metadataCap)))
-        r.variables.jfg_capture='';
-    else r.variables.jfg_capture_length=length===undefined?'':String(length);
-}
-function playbackBody(r,data,flags) {
-    // Important: this filter is attached only to PlaybackInfo metadata.
-    // Forward exact original bytes regardless of the observation outcome.
-    try {
-        if(r.variables.jfg_capture) {
-            const previous=r.rawVariables.jfg_capture_bytes||Buffer.alloc(0);
-            const size=previous.length+data.length;
-            // Each rawVariables update can allocate request-pool memory. Bound
-            // both aggregate bytes AND cumulative concat/copy work/fragment count.
-            const work=Number(r.variables.jfg_capture_work||'0')+size;
-            const chunks=Number(r.variables.jfg_capture_chunks||'0')+1;
-            if(size>settings.metadataCap || work>settings.captureWorkCap || chunks>settings.captureChunkCap) {
-                r.variables.jfg_capture=''; r.rawVariables.jfg_capture_bytes=Buffer.alloc(0);
-            } else {
-                r.variables.jfg_capture_work=String(work);
-                r.variables.jfg_capture_chunks=String(chunks);
-                const bytes=Buffer.concat([previous,data]);
-                if(flags.last) {
-                    const expectedLength=r.variables.jfg_capture_length;
-                    if(expectedLength!=='' && Number(expectedLength)!==bytes.length)throw Error('capture-incomplete');
-                    const context=JSON.parse(r.variables.jfg_capture);
-                    const body=jsonUnique(bytes.toString('utf8'),settings.metadataCap);
-                    const record=policy.bindPlayback(body,{id:context.id,digest:context.digest},context.item);
-                    if(record&&uuid(record.session)===record.session&&record.id===context.item&&
-                        record.owner===context.id&&record.digest===context.digest) {
-                        // Never reassign existing session ID or renew its TTL by observation.
-                        const serialized=JSON.stringify(record);
-                        if(serialized.length<=32768)ngx.shared.jobs.add(record.session,serialized,settings.jobTTL*1000);
-                    }
-                    r.variables.jfg_capture='';r.rawVariables.jfg_capture_bytes=Buffer.alloc(0);
-                } else r.rawVariables.jfg_capture_bytes=bytes;
-            }
-        }
-    } catch {
-        r.variables.jfg_capture='';r.rawVariables.jfg_capture_bytes=Buffer.alloc(0);
-    }
-    r.sendBuffer(data,flags);
-}
-const assets=new Set(settings.assets);
 function staticAccess(r) {
     try {
         if(!entry(r)||!['GET','HEAD'].includes(r.method))return deny(r,403);
         let raw=r.variables.request_uri.split('?')[0];const path=decodeURIComponent(raw);
         if(path!==r.uri||raw.length>4096||path.includes('\\')||path.includes('//')||
            /[\u0000-\u001f\u007f]/.test(path)||path.split('/').some(s=>s==='.'||s==='..')||
-           /%2f|%5c|%25/i.test(raw)||!assets.has(path))return deny(r,404);
-        // Only local, version-reviewed package files; no upstream fallback here.
+           /%2f|%5c|%25/i.test(raw))return deny(r,404);
+        // This handler is installed ONLY on exact release-manifest file locations.
     } catch {return deny(r,404);}
 }
 
-export default {access,headers,playbackHeaders,playbackBody,staticAccess};
+export default {access,headers,staticAccess};

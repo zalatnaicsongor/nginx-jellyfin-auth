@@ -125,7 +125,10 @@ def run():
         ctx.route('**/*', lambda r: r.continue_() if
                   urlsplit(r.request.url).netloc == urlsplit(base).netloc else r.abort())
         pg = ctx.new_page()
-        stages = {'login': False, 'playbackInfo': False, 'stream206': False}
+        forced=os.environ.get('JF_FIXTURE_FORCE_TRANSCODE')=='1'
+        stages = {'login': False, 'playbackInfo': False}
+        if forced:stages.update(hlsPlaylist=False,hlsPart=False)
+        else:stages['stream206']=False
         def mark(res):
             uri = urlsplit(res.url)
             if uri.netloc != urlsplit(base).netloc:
@@ -138,6 +141,8 @@ def run():
             elif p.endswith('/users/public'):label='public-users'
             elif p.endswith('/authenticatebyname'):label='login'
             elif p.endswith('/playbackinfo'):label='playback'
+            elif p.endswith('.m3u8'):label='hls-playlist'
+            elif p.startswith('/videos/') and '/hls' in p and p.endswith(('.m4s','.ts','.mp4')):label='hls-part'
             else:label='api-other'
             key=label+' '+str(res.status)
             response_codes[key]=response_codes.get(key,0)+1
@@ -145,8 +150,11 @@ def run():
                 stages['login'] = True
             if p.endswith('/playbackinfo') and res.status == 200:
                 stages['playbackInfo'] = True
-            if p.startswith('/videos/') and '/stream' in p and res.status == 206:
+            if not forced and p.startswith('/videos/') and '/stream' in p and res.status == 206:
                 stages['stream206'] = True
+            if forced and res.status in (200,206):
+                if label=='hls-playlist':stages['hlsPlaylist']=True
+                if label=='hls-part':stages['hlsPart']=True
         pg.on('response', mark)
         pg.goto(base + '/Moonfin/Web/', wait_until='domcontentloaded')
         # Flutter intentionally defaults to canvas. Enable its real accessibility tree.
@@ -202,7 +210,7 @@ def run():
         require(all(stages.values()), 'ordinary login, playback info or range response missing')
         print(json.dumps({'client': 'Moonfin 3.2.0', 'browser': browser.version,
               'target': 'origin' if target == fx['origin'] else 'gateway', 'stages': stages,
-              'decodedWidth': seek['width'], 'postSeekSeconds': round(seek['time'], 2)}))
+              'decodedWidth': seek['width'], 'postSeekSeconds': round(seek['time'], 2),'forcedHLS':forced}))
         ctx.close()
         browser.close()
 

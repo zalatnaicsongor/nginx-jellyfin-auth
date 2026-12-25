@@ -36,12 +36,13 @@ jobs:
             python3 -m compileall -q tests benchmarks
             for test_file in tests/unit/*.mjs; do node "$test_file"; done
             python3 research/probes/nginx_access.py "$JF_NGINX_BIN" "$JF_NJS_MODULE"
-            python3 tests/integration/capture_bounds.py "$JF_NGINX_BIN" "$JF_NJS_MODULE"
+            python3 tests/integration/identity_passthrough.py
             python3 tests/integration/trusted_peer.py "$JF_NGINX_BIN" "$JF_NJS_MODULE"
-            python3 review/verify-capture.py
             python3 review/verify-ingress.py
             tests/fixture/with-server.sh python3 tests/fixture/verify-origin.py
             JF_TEST_TLS=1 tests/fixture/with-server.sh tests/fixture/with-gateway.sh python3 tests/integration/check.py
+            JF_TEST_TLS=1 tests/fixture/with-server.sh tests/fixture/with-gateway.sh python3 tests/integration/quickconnect.py
+            JF_TEST_TLS=1 tests/fixture/with-server.sh tests/fixture/with-gateway.sh python3 tests/integration/websocket.py
             JF_TEST_TLS=1 JF_TEST_COOKIE_TTL=2 tests/fixture/with-server.sh tests/fixture/with-gateway.sh python3 tests/integration/expiry.py
             tests/fixture/with-server.sh python3 tests/integration/outage.py
             JF_TEST_TLS=1 tests/fixture/with-server.sh tests/fixture/with-gateway.sh python3 tests/integration/hls.py

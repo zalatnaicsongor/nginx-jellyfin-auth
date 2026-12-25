@@ -69,7 +69,6 @@ http {
 CONF
 render=(python3 "$repo/nginx/render.py" --origin "$upstream" --listen "127.0.0.1:$gate_port" --runtime "$gate_dir" --module "$mod" --web-root "$JF_DISTRIBUTION/jellyfin-web")
 [[ -z ${JF_TEST_COOKIE_TTL:-} ]] || render+=(--cookie-ttl-seconds "$JF_TEST_COOKIE_TTL")
-[[ -z ${JF_TEST_JOB_TTL:-} ]] || render+=(--job-ttl-seconds "$JF_TEST_JOB_TTL")
 [[ -z ${JF_MOONFIN_ROOT:-} ]] || render+=(--moonfin-root "$JF_MOONFIN_ROOT")
 [[ -z ${JF_LITEFIN_ROOT:-} ]] || render+=(--litefin-root "$JF_LITEFIN_ROOT")
 "${render[@]}" "${tls_args[@]}"

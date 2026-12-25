@@ -32,8 +32,7 @@ def static_files(root,prefix):
         paths.append(prefix+rel.as_posix())
     if not paths: raise ValueError('empty asset tree')
     # Only the mount's own index; no API/SPA or parent path fallthrough.
-    paths.append(prefix)
-    return root,paths
+    return root,sorted(paths)
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
@@ -51,7 +50,7 @@ def main():
     p.add_argument('--moonfin-root',type=Path)
     p.add_argument('--no-browser-cookies',action='store_true')
     p.add_argument('--cookie-ttl-seconds',type=int,default=900)
-    p.add_argument('--job-ttl-seconds',type=int,default=21600)
+    p.add_argument('--max-body-mib',type=int,default=32,help='ordinary native API upload body cap (default 32 MiB)')
     a=p.parse_args()
     host,port=local_address(a.listen)
     listen_is_loopback=ipaddress.ip_address(host).is_loopback
@@ -69,7 +68,8 @@ def main():
         if not re.fullmatch(r'[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?',a.public_host) or '..' in a.public_host:
             raise ValueError('public hostname must be a canonical lowercase hostname')
         if not tls or not a.trusted_proxy: raise ValueError('public hostname requires TLS and explicit cloudflared peer CIDR(s)')
-    if not (1<=a.cookie_ttl_seconds<=3600 and 60<=a.job_ttl_seconds<=86400): raise ValueError('TTL outside bounded profile')
+    if not 1<=a.cookie_ttl_seconds<=3600: raise ValueError('TTL outside bounded profile')
+    if not 1<=a.max_body_mib<=1024: raise ValueError('body limit must be 1..1024 MiB')
     if u.scheme=='https' and a.origin_ca is None: raise ValueError('explicit trusted Jellyfin origin CA required for https')
     if a.trusted_proxy and not prod: raise ValueError('trusted proxy configured only for explicit public hostname')
     for peer in a.trusted_proxy:
@@ -91,20 +91,19 @@ def main():
             raise ValueError('existing runtime directory must be owned by this user and mode 0700')
     else:
         runtime.mkdir(mode=0o700,parents=True,exist_ok=False)
-    for filename in ('gateway.js','request.js','policy.js'):
+    for filename in ('gateway.js','request.js','routes.js'):
         # Exclusive destination; never replace existing files or follow output symlinks.
         with (base/filename).open('rb') as src,(runtime/filename).open('xb') as dst:
             shutil.copyfileobj(src,dst)
     module=a.module.resolve(strict=True)
-    mounts=[]; assets=[]
+    mounts=[]
     for root,prefix in ((a.web_root,'/web/'),(a.litefin_root,'/litefin/'),(a.moonfin_root,'/Moonfin/Web/')):
         if root:
             absroot,paths=static_files(root,prefix)
-            mounts.append((absroot,prefix))
-            assets+=paths
+            mounts.append((absroot,prefix,paths))
     settings={'origin':a.origin,'host':public_host,'authority':authority,'publicOrigin':f'{scheme}://{authority}',
-              'externalScheme':scheme,'externalPort':443 if prod else port,'trustedProxy':prod,'metadataCap':524288,'captureWorkCap':2097152,'captureChunkCap':64,'cookies':not a.no_browser_cookies,
-              'cookieTTL':a.cookie_ttl_seconds,'jobTTL':a.job_ttl_seconds,'assets':assets}
+              'externalScheme':scheme,'externalPort':443 if prod else port,'trustedProxy':prod,'metadataCap':524288,'cookies':not a.no_browser_cookies,
+              'cookieTTL':a.cookie_ttl_seconds}
     with (runtime/'settings.js').open('x') as out:
         out.write('export default '+json.dumps(settings,ensure_ascii=True,separators=(',',':'))+';\n')
     realip=''
@@ -121,21 +120,26 @@ def main():
     safe_headers='''add_header Cache-Control "private, no-store" always;
             add_header Referrer-Policy "no-referrer" always;
             add_header X-Content-Type-Options nosniff always;'''
+    # Generate exact immutable public assets, not proxy path-prefix exemptions.
+    # A non-manifest path (including a genuine dynamic plugin API) reaches the
+    # globally authenticated proxy; it never becomes a public upstream fallback.
     mounts_conf=[]
-    for root,prefix in mounts:
+    for root,prefix,paths in mounts:
         extra=''
         if prefix=='/litefin/':
-            extra='\n            add_header Cross-Origin-Opener-Policy same-origin always;\n            add_header Cross-Origin-Embedder-Policy credentialless always;'
-        # These redirects are fixed local UI entrypoints; not a proxy public exception.
-        mounts_conf.append(f'''        location = {prefix.rstrip('/')} {{ return 308 {prefix}; }}
-        location = {prefix} {{ return 302 {prefix}index.html; }}
-        location ^~ {prefix} {{
-            alias {q(str(root)+'/')};
-            index index.html; autoindex off; disable_symlinks on;
-            js_access gateway.staticAccess;
-            {safe_headers}{extra}
-        }}''')
-    mounts_text='\n'.join(mounts_conf)
+            extra='add_header Cross-Origin-Opener-Policy same-origin always; add_header Cross-Origin-Embedder-Policy credentialless always;'
+        name='static-litefin.conf' if extra else 'static-client.conf'
+        common=runtime/name
+        if not common.exists():
+            with common.open('x') as out:
+                out.write('js_access gateway.staticAccess; disable_symlinks on; '+safe_headers+' '+extra+'\n')
+        mounts_conf.append(f'        location = {prefix.rstrip("/")} {{ return 308 {prefix}; }}')
+        mounts_conf.append(f'        location = {prefix} {{ return 302 {prefix}index.html; }}')
+        for path in paths:
+            src=root/path[len(prefix):]
+            mounts_conf.append(f'        location = {q(path)} {{ alias {q(src)}; include {q(common)}; }}')
+    with (runtime/'public-assets.conf').open('x') as out:
+        out.write('\n'.join(mounts_conf)+'\n')
     root_location='location = / { return 302 /web/; }' if a.web_root else 'location = / { return 404; }'
     temp_paths='\n'.join(f'    {name}_temp_path {q(runtime/name)};' for name in ('client_body','proxy','fastcgi','uwsgi','scgi'))
     # No forwarded client headers by default. Metadata headers use same trusted address
@@ -174,7 +178,7 @@ def main():
             proxy_hide_header Refresh;
             proxy_hide_header Location;
             proxy_ignore_headers X-Accel-Redirect X-Accel-Buffering;
-            proxy_cache off; proxy_buffering off; proxy_request_buffering on;
+            proxy_cache off; proxy_buffering off; proxy_request_buffering off;
             proxy_redirect off; proxy_intercept_errors on;
             error_page 300 301 302 303 305 307 308 = @jfg_redirect_denied;
             {safe_headers}'''
@@ -194,8 +198,8 @@ http {{
     server_tokens off;
     absolute_redirect off;
     gzip off;
-    client_max_body_size 512k;
-    client_body_buffer_size 512k;
+    client_max_body_size {a.max_body_mib}m;
+    client_body_buffer_size 64k;
     client_header_buffer_size 4k;
     large_client_header_buffers 4 16k;
     client_body_timeout 15s;
@@ -212,13 +216,7 @@ http {{
     js_var $jfg_auth;
     js_var $jfg_cookie_candidate;
     js_var $jfg_cookie_delete;
-    js_var $jfg_capture;
-    js_var $jfg_capture_bytes;
-    js_var $jfg_capture_length;
-    js_var $jfg_capture_work;
-    js_var $jfg_capture_chunks;
     js_shared_dict_zone zone=browser:4m timeout={a.cookie_ttl_seconds}s evict;
-    js_shared_dict_zone zone=jobs:16m timeout={a.job_ttl_seconds}s evict;
     js_fetch_timeout 4s;
     js_fetch_max_response_buffer_size 512k;
     js_fetch_keepalive 16;
@@ -269,15 +267,8 @@ http {{
         limit_conn jfg_total 128;
         limit_conn jfg_per_client 32;
         {root_location}
-{mounts_text}
+        include {q(runtime/'public-assets.conf')};
         location @jfg_redirect_denied {{ return 502; }}
-        # Body capture is strictly limited to bounded JSON PlaybackInfo metadata.
-        location ~* "^/Items/(?:[0-9a-f]{{32}}|[0-9a-f]{{8}}(?:-[0-9a-f]{{4}}){{3}}-[0-9a-f]{{12}})/PlaybackInfo$" {{
-            js_access gateway.access;
-            js_header_filter gateway.playbackHeaders;
-            js_body_filter gateway.playbackBody buffer_type=buffer;
-            {proxy}
-        }}
         location / {{
             js_access gateway.access;
             js_header_filter gateway.headers;

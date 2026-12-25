@@ -27,7 +27,8 @@ def summary(r):
     if "authenticatebyname" in path: return "sign-in"
     if "playbackinfo" in path: return "playback-info"
     if path.endswith(".m3u8"): return "hls-playlist"
-    if path.endswith((".ts",".m4s",".mp4")) and "/videos/" in path: return "video"
+    if path.endswith((".ts",".m4s",".mp4")) and "/videos/" in path:
+        return "hls-part" if "/hls" in path else "video"
     if "/videos/" in path and "stream" in path: return "video"
     if path.endswith("/system/info/public"): return "server-info"
     return None
@@ -92,6 +93,12 @@ def run():
         after=max([e["t"] for e in component_state(page)]+[0])
         result["tests"]["keyboard-seek-observed"]=after>before+3
         if not result["tests"]["keyboard-seek-observed"]: raise RuntimeError("Seek did not jump")
+        if os.getenv("JF_FIXTURE_FORCE_TRANSCODE")=="1":
+            stage="verify actual HLS transport"
+            result["tests"]["forced-hls-observed"]=all(
+                any(k==kind and 200<=code<300 and n>0 for (k,code),n in counts.items())
+                for kind in ("hls-playlist","hls-part"))
+            if not result["tests"]["forced-hls-observed"]:raise RuntimeError("No actual HLS request")
         b.close()
 
 try:

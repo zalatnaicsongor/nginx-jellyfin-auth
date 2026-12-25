@@ -1,7 +1,7 @@
-/* Strict request interpretation for the tested Jellyfin 12.4 profile. No IO. */
+/* Canonical credential interpretation for Jellyfin 12.4 identity-only ingress. No IO. */
 const tokenRe = /^[a-fA-F0-9]{32}$/;
 const idRe = /^(?:[a-fA-F0-9]{32}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})$/;
-export function uuid(s) { return typeof s === 'string' && idRe.test(s) ? s.replace(/-/g, '').toLowerCase() : null; }
+export function uuid(s) { const id=typeof s==='string'&&idRe.test(s)?s.replace(/-/g,'').toLowerCase():null; return id==='00000000000000000000000000000000'?null:id; }
 export function rawHeader(r, name) {
     const v = r.rawHeadersIn.filter(x => x[0].toLowerCase() === name.toLowerCase());
     if(v.length > 1) throw Error('duplicate-header');
@@ -12,6 +12,8 @@ export function parsePath(uri, normalized) {
     if(path.length>2048 || path !== normalized || !/^\/[a-zA-Z0-9._~+@/-]*$/.test(path) || path.includes('//') || path.split('/').some(s=>s==='.'||s==='..')) throw Error('path');
     return path;
 }
+// Parse the full query only to identify credential carriers and audited exceptions.
+// Leave unrelated repeated parameters untouched on authenticated API forwarding.
 export function query(uri) {
     const cut=uri.indexOf('?'); const out=Object.create(null);
     if(cut===-1) return out;
@@ -20,19 +22,22 @@ export function query(uri) {
     if(!q) return out;
     const parts=q.split('&');
     if(parts.length>128) throw Error('query-count');
-    for (const part of parts) {
-        const i=part.indexOf('=');
-        if(i<1) throw Error('query-pair');
-        const raw=part.slice(0,i);
-        if(!/^[a-zA-Z0-9_.-]+$/.test(raw)) throw Error('query-key');
-        const k=raw.toLowerCase();
-        const v=decodeURIComponent(part.slice(i+1).replace(/\+/g,' '));
-        if(k in out || /[\u0000-\u001f\u007f]/.test(v)) throw Error('query-duplicate-or-control');
-        out[k]=v;
+    for(const part of parts) {
+        if(!part)continue;
+        const i=part.indexOf('='), raw=i<0?part:part.slice(0,i);
+        const k=decodeURIComponent(raw.replace(/\+/g,' ')).toLowerCase();
+        if(!k || /[\u0000-\u001f\u007f]/.test(k))throw Error('query-key');
+        const v=decodeURIComponent(i<0?'':part.slice(i+1).replace(/\+/g,' '));
+        if(/[\u0000-\u001f\u007f]/.test(v))throw Error('query-control');
+        if(k==='apikey'||k==='api_key') {
+            if(raw.toLowerCase()!==k || k in out || i<0)throw Error('query-credential-ambiguous');
+        }
+        if(k in out)out[k]=Array.isArray(out[k])?[...out[k],v]:[out[k],v];else out[k]=v;
     }
     return out;
 }
-export function parseAuth(header) {
+const placeholder=s=>s===''||s==='null'||s==='undefined';
+export function parseAuth(header,publicBootstrap=false) {
     if(header===null) return {token:null,canonical:null};
     if(header.length>8192) throw Error('auth-size');
     const prefix=/^MediaBrowser /i.exec(header);
@@ -47,15 +52,23 @@ export function parseAuth(header) {
     }
     if(!Object.keys(seen).length) throw Error('auth-empty');
     // Jellyfin URL-decodes parameter values. Only literal opaque 32-hex user tokens are supported.
-    if('Token' in seen && !tokenRe.test(seen.Token)) throw Error('auth-token');
-    return {token:seen.Token||null,canonical:'MediaBrowser '+Object.keys(seen).map(k=>k+'="'+seen[k]+'"').join(', ')};
+    if('Token' in seen && !tokenRe.test(seen.Token)) {
+        if(!publicBootstrap||!placeholder(seen.Token))throw Error('auth-token');
+        delete seen.Token; // observed Stock Web placeholder is not a real credential
+    }
+    const keys=Object.keys(seen);
+    return {token:seen.Token||null,canonical:keys.length?'MediaBrowser '+keys.map(k=>k+'="'+seen[k]+'"').join(', '):null};
 }
-export function credential(r,args) {
+export function credential(r,args,publicBootstrap=false) {
     const original=rawHeader(r,'authorization');
-    const parsed=parseAuth(original);
+    const parsed=parseAuth(original,publicBootstrap);
     const ht=parsed.token;
-    const qt=args.apikey;
-    if(qt!==undefined && !tokenRe.test(qt)) throw Error('query-token');
+    let qt=args.apikey;
+    let stripQuery=false;
+    if(qt!==undefined&&!tokenRe.test(qt)) {
+        if(!publicBootstrap||!placeholder(qt))throw Error('query-token');
+        stripQuery=true;qt=undefined;
+    }
     if('api_key' in args) throw Error('legacy-query');
     if(ht && qt && ht!==qt) throw Error('conflicting-token');
     const token=ht||qt||null;
@@ -63,13 +76,16 @@ export function credential(r,args) {
     // Redundant identical legacy X-Emby-Token headers from clients are stripped upstream.
     for(const n of ['x-emby-token','x-mediabrowser-token']) {
         const v=rawHeader(r,n);
-        if(v!==null && (!token || v!==token)) throw Error('legacy-conflict');
+        if(v!==null && (!token || v!==token) && !(publicBootstrap&&placeholder(v))) throw Error('legacy-conflict');
     }
     if(rawHeader(r,'x-emby-authorization')!==null) throw Error('legacy-auth');
-    return {token,canonical:parsed.canonical};
+    // Always place the checked explicit bearer in Jellyfin's highest-precedence
+    // canonical Authorization field, even when originally supplied by query.
+    const canonical=token&&!ht?(parsed.canonical?parsed.canonical+', Token="'+token+'"':'MediaBrowser Token="'+token+'"'):parsed.canonical;
+    return {token,canonical,stripQuery};
 }
 // Reject duplicate JSON object keys ignoring case; avoids mismatches with ASP.NET model binding.
-// Only used for small metadata bodies and a complete bounded PlaybackInfo response.
+// Used only for the small trusted /Users/Me response; no upstream request bodies parsed.
 export function jsonUnique(s, cap=524288) {
     if(typeof s!=='string' || s.length>cap || s.includes('\ufffd')) throw Error('json-size-or-utf8');
     let i=0;

@@ -46,9 +46,11 @@ def process_usage(pidfile):
 
 def main():
     root, f = load()
-    urls = {"baseline":os.environ["JF_BASELINE"], "gateway":os.environ["JF_GATEWAY"]}
+    urls = {"baseline":os.environ["JF_BASELINE"]}
+    if os.environ.get("JF_STRICT_GATEWAY"):urls["strict_gateway"]=os.environ["JF_STRICT_GATEWAY"]
+    urls["gateway"]=os.environ["JF_GATEWAY"]
     [loopback(x) for x in urls.values()]
-    require(len(set([f["origin"],*urls.values()]))==3, "three distinct fixture listeners required")
+    require(len(set([f["origin"],*urls.values()]))==len(urls)+1, "distinct fixture listeners required")
     require(loopback(urls["baseline"]).scheme==loopback(urls["gateway"]).scheme,"baseline/gateway protocol mismatch")
     item=f["items"]["public"]; path=stream(item)
     size=next((root/"public").glob("*.mp4")).stat().st_size
@@ -79,7 +81,7 @@ def main():
             samples={k:[] for k in urls}; wall={k:0. for k in urls}
             cpu={k:0. for k in urls}; rss={k:[] for k in urls}; measured_cpu={k:True for k in urls}
             for repeat in range(2):
-                for name in (["baseline","gateway"] if repeat==0 else ["gateway","baseline"]):
+                for name in (list(urls) if repeat==0 else list(reversed(urls))):
                     pidfile=os.environ.get("JF_"+name.upper()+"_NGINX_PID_FILE")
                     before=process_usage(pidfile)
                     tic=time.perf_counter()
@@ -90,7 +92,7 @@ def main():
                     if before and after:
                         cpu[name]+=after["cpu_seconds"]-before["cpu_seconds"]; rss[name]+=[before["sum_rss_mib"],after["sum_rss_mib"]]
                     else: measured_cpu[name]=False
-            for name in ["baseline","gateway"]:
+            for name in urls:
                 values=samples[name]; sizes,tt,tot=zip(*values)
                 result["workloads"].append(dict(listener=name,mode=mode,workers=workers,requests=len(values),
                     req_per_sec=round(len(values)/wall[name],1),mib_per_sec=round(sum(sizes)/(1024**2)/wall[name],1),

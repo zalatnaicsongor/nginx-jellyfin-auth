@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Positive synthetic HLS contract; permit only descendants issued by the local gateway."""
+"""Real local HLS transport through the identity gate; no gateway-owned job state."""
 import json, os, re
 from urllib.parse import urljoin, urlsplit, parse_qsl, urlencode
 from support import auth, load, loopback, request, require, run_safely
@@ -54,23 +54,25 @@ def main():
         u=urlsplit(segment); qp=parse_qsl(u.query,keep_blank_values=True)
         tokens=[k for k,v in qp if k.lower() in ("apikey","api_key") and v==owner["token"]]
         require(len(tokens)==1,"one observed session credential on selected generated HLS segment")
-        for mode in ("none","other"):
+        for mode in ("none","invalid"):
             ps=[(k,v) for k,v in qp if k!=tokens[0]]
-            if mode=="other": ps.append((tokens[0],other["token"]))
+            if mode=="invalid": ps.append((tokens[0],"0"*32))
             denied=request(gate,u.path+"?"+urlencode(ps))
             require(denied[0] in (400,401,403,404) and not denied[1].get("content-range"),
-                    "missing or different principal rejected on same issued segment")
+                    "missing or invalid identity rejected for actual HLS media")
+
         master_args={k.lower():v for k,v in parse_qsl(urlsplit(master).query)}
         dev=master_args.get("deviceid")
         require(bool(dev),"generated transcoding session records one device")
         job={"PlaySessionId":info["PlaySessionId"],"DeviceId":dev}
         def cleanup(args,who=owner):
             return request(gate,"/Videos/ActiveEncodings?"+urlencode(args),auth(who),"DELETE",timeout=20)[0]
-        require(cleanup({"DeviceId":dev}) in (400,401,403,404),"device-only cleanup not allowed")
-        require(cleanup({**job,"DeviceId":dev+"-other"}) in (400,401,403,404),"unrelated device cannot stop job")
-        require(cleanup(job,other) in (400,401,403,404),"other valid user cannot stop job")
-        require(cleanup(job)==204,"owner of exact issued encoding job can end it")
-        print(f"PASS owner-bound {container} cleanup; device-only, wrong-device and other-user requests denied")
-        print(f"PASS {container} server-issued HLS: master, variant, {init_count} init map(s), real segment; anonymous + wrong-session denial")
+        # Identity-only forwards ordinary authorized cleanup to Jellyfin. It neither owns
+        # nor attempts to validate transcoding jobs or alternate authenticated owners.
+        st=request(gate,"/Videos/ActiveEncodings?"+urlencode(job),method="DELETE")[0]
+        require(st in (400,401,403,404),"anonymous cleanup denied")
+        require(cleanup(job)==204,"authenticated standard cleanup reaches Jellyfin")
+        print(f"PASS {container} server-issued HLS: master, variant, {init_count} init map(s), real segment; anonymous + invalid-token denial; ordinary cleanup 204")
+
 
 if __name__=="__main__":run_safely(main)

@@ -62,22 +62,47 @@ def main():
     rejected(request(gate, loc), "known item without credentials")
     rejected(request(gate, loc, {"Range":"bytes=0-127"}), "anonymous partial content denied")
     rejected(request(gate, loc, auth({"token":secrets.token_hex(16)})), "invalid session denied")
-    rejected(request(gate, stream(private), auth(restricted)), "restrict library for authenticated user")
+    # Identity-only deliberately inherits the origin's authenticated resource policy.
+    # Prove ordinary visibility via the item DTO, not by implying a gateway media ACL.
+    private_dto="/Items/"+private["id"]
+    origin_status,*_=request(f["origin"],private_dto,auth(restricted))
+    ok(origin_status in (401,403,404), "ordinary upstream item visibility denies restricted account")
+    ok(request(gate,private_dto,auth(restricted))[0]==origin_status,
+       "gateway preserves upstream item visibility decision")
     # Both credentials are real, but denote different synthetic principals. No ambiguous forwarding.
     rejected(request(gate, loc + "&ApiKey=" + quote(restricted["token"]), auth(viewer)),
              "conflicting credentials denied")
-    wrong = "/Videos/"+film["id"]+"/stream.mp4?Static=true&MediaSourceId="+private["id"]
-    rejected(request(gate, wrong, auth(restricted)), "source not belonging to authorized item denied")
     download="/Items/"+film["id"]+"/Download"
     st, _, download_data, *_ = request(gate, download, auth(viewer))
     ok(st==200 and download_data==movie, "user with download grant receives exact file")
-    rejected(request(gate, download, auth(restricted)), "playback user with download disabled cannot download")
+    origin_status,*_=request(f["origin"],download,auth(restricted))
+    ok(origin_status in (401,403,404),"ordinary upstream download restriction")
+    ok(request(gate,download,auth(restricted))[0]==origin_status,"gateway preserves upstream download decision")
     pic = "/Items/" + film["id"] + "/Images/Primary"
     s, _, data, *_ = request(gate, pic, auth(viewer))
     ok(s == 200 and data.startswith(b"\xff\xd8"), "authenticated poster returns fixture JPEG")
     rejected(request(gate, pic), "private artwork not public")
-    rejected(request(gate, "/Items/" + private["id"] + "/Images/Primary", auth(restricted)),
-             "restricted private artwork denied")
+    ok(request(gate,"/Users/Me",auth(viewer))[0]==200,"explicit real-user identity")
+    ok(request(gate,loc+"&ApiKey="+quote(viewer["token"]),{"Range":"bytes=0-127"})[0]==206,
+       "query ApiKey carrying actual user session works")
+    rejected(request(gate,"/Users/Me"),"protected identity route rejects anonymous request")
+    rejected(request(gate,"/System/Info/Public/fixture-extra"),"public bootstrap exception is exact")
+    rejected(request(gate,"/Users/AuthenticateByName",method="GET"),"login exception requires correct method")
+    # Real server API key is a different credential type from a user session.
+    key_endpoint="/Auth/Keys"
+    ok(request(f["origin"],key_endpoint+"?App=IdentityFixture",auth(accounts["admin"]),"POST")[0]==204,
+       "fixture creates disposable service API key")
+    st,_,raw,*_=request(f["origin"],key_endpoint,auth(accounts["admin"]))
+    ok(st==200,"fixture enumerates disposable API key")
+    key=next(x["AccessToken"] for x in json.loads(raw)["Items"] if x.get("AppName")=="IdentityFixture")
+    fixture_tokens.append(key.encode())
+    ok(request(f["origin"],"/System/Info",auth({"token":key}))[0]==200,
+       "real API key recognized by origin control")
+    st_header=request(f["origin"],"/Users/Me",auth({"token":key}))[0]
+    st_query=request(f["origin"],"/Users/Me?ApiKey="+quote(key))[0]
+    ok(st_header==400 and st_query==400,"real origin API key fails /Users/Me in both credential forms")
+    rejected(request(gate,"/System/Info",auth({"token":key})),"valid service API key not a real user session")
+    rejected(request(gate,loc+"&ApiKey="+quote(key)),"service API key in query cannot authorize media")
 
     # Anonymous public bootstrap and ordinary sign-in; use fresh session to prove revocation.
     status, _, _, *_ = request(gate, "/System/Info/Public")
@@ -106,6 +131,8 @@ def main():
     rejected(request(gate,pic,{**bc,"Origin":"https://invalid.example"}),"nonmatching Origin denied")
     rejected(request(gate,pic,{**bc,**auth({"token":secrets.token_hex(16)})}),"invalid explicit token cannot fall back to cookie")
     rejected(request(gate,"/Sessions/Logout",bc,"POST"),"cookie cannot authorize state change")
+    rejected(request(gate,loc,bc),"cookie fallback limited to read-only artwork, not arbitrary streaming")
+    rejected(request(gate,"/Items",bc),"cookie fallback cannot authorize generic API")
     ok(org("/Sessions/Logout",fresh,"POST")[0] == 204, "fixture revokes a real user session")
     rejected(request(gate,pic,bc), "cookie backed by revoked session denied")
     rejected(request(gate, loc, auth(fresh)), "revoked session denied on next media request")

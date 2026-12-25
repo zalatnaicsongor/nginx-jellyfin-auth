@@ -1,3 +1,5 @@
+> **Identity-only profile:** the detailed source audits below were conducted during ADR 0001 for the stronger archival strict policy. They remain primary-source evidence of credentials, client behavior and upstream capabilities; their item/source/job recommendations and strict performance claims are not enforcement guarantees of this branch. See [ADR 0002](ADR-0002.md) for the clarified mutually trusted household threat model and [actual bare auth_request proof](research/probes/identity_auth_request.py).
+
 # Research record: Jellyfin authentication gateway
 
 **Version snapshot:** 24–25 December 2026 UTC/local Budapest. This is a private, source-level defensive audit plus disposable local test work, not an assurance of a production deployment. [ADR-0001.md](ADR-0001.md) is the decision record ([ARCHITECTURE.md](ARCHITECTURE.md) is the design), [COMPATIBILITY.md](COMPATIBILITY.md) records runtime status at the client/backend level, and the original source citations and experiment limits remain in the six reports below.

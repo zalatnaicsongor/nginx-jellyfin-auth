@@ -12,22 +12,26 @@ from support import auth, load, loopback, request, require, run_safely, stream
 def main():
     _,f=load(); repo=Path(__file__).resolve().parents[1]
     if sys.argv[1:]==["worker"]:
-        base=os.environ["JF_BASELINE"]; gate=os.environ["JF_GATEWAY"]
+        urls={"baseline":os.environ["JF_BASELINE"]}
+        if os.getenv("JF_STRICT_GATEWAY"):urls["strict_gateway"]=os.environ["JF_STRICT_GATEWAY"]
+        urls["gateway"]=os.environ["JF_GATEWAY"]
         path=stream(f["items"]["public"]); head={**auth(f["accounts"]["viewer"]),"Range":"bytes=0-63"}
         # Tell the ephemeral local test observer explicitly where the boundary falls.
         control=os.environ["JF_TEST_DECISION_FIXTURE_ORIGIN"]
-        for name,origin in [("baseline",base),("gateway",gate)]:
+        for name,origin in urls.items():
             require(request(control,"/fixture-metric-"+name)[0]==204,"metric switch")
             for _ in range(5):
                 st,_,data,*_=request(origin,path,head)
                 require(st==206 and len(data)==64,"counted fixture request denied")
         return
-    original=loopback(f["origin"]); cases={k:collections.Counter() for k in ("baseline","gateway")}
+    original=loopback(f["origin"]); names=["baseline","gateway"]
+    if os.getenv("JF_TEST_STRICT_ROOT"):names.append("strict_gateway")
+    cases={k:collections.Counter() for k in names}
     class Observer(http.server.BaseHTTPRequestHandler):
         def log_message(self,*a): pass
         def do_GET(self):
-            if self.path in ("/fixture-metric-baseline","/fixture-metric-gateway"):
-                self.server.phase=self.path.rsplit("-",1)[1]
+            if self.path.startswith("/fixture-metric-") and self.path[len("/fixture-metric-"):] in cases:
+                self.server.phase=self.path[len("/fixture-metric-"):]
                 self.send_response(204);self.end_headers();return
             p=urlsplit(self.path).path.lower()
             if p=="/users/me": key="current_user_lookup"
@@ -48,9 +52,16 @@ def main():
     with http.server.ThreadingHTTPServer(("127.0.0.1",0),Observer) as s:
         s.phase="baseline";threading.Thread(target=s.serve_forever,daemon=True).start()
         try:
-            subprocess.run([str(repo/"tests/fixture/with-gateway.sh"),sys.executable,__file__,"worker"],
+            cmd=[str(repo/"tests/fixture/with-gateway.sh")]
+            if os.getenv("JF_TEST_STRICT_ROOT"):cmd+=[str(repo/"tests/fixture/with-strict-comparison.sh")]
+            subprocess.run(cmd+[sys.executable,__file__,"worker"],
                                 env={**os.environ,"JF_TEST_DECISION_FIXTURE_ORIGIN":f"http://127.0.0.1:{s.server_port}"},check=True)
             require(all(cases[k]["media"]==5 for k in cases),"expected all media reads at observer")
+            require(cases["gateway"]["current_user_lookup"]==5 and cases["gateway"]["item_lookup"]==0,
+                    "identity-only should make one fresh user lookup, no item lookup, per admitted range")
+            if "strict_gateway" in cases:
+                require(cases["strict_gateway"]["current_user_lookup"]==5 and cases["strict_gateway"]["item_lookup"]==5,
+                        "strict comparison should make its user and item checks")
             print(json.dumps({k:dict(v) for k,v in cases.items()},sort_keys=True))
         finally:s.shutdown()
 

@@ -8,7 +8,9 @@ from support import auth,load,loopback,request,require,run_safely
 
 def main():
     _,f=load(); user=f["accounts"]["viewer"];item=f["items"]["public"]["id"]
-    urls={k:os.environ[v] for k,v in (("baseline","JF_BASELINE"),("gateway","JF_GATEWAY"))}
+    urls={"baseline":os.environ["JF_BASELINE"]}
+    if os.environ.get("JF_STRICT_GATEWAY"):urls["strict_gateway"]=os.environ["JF_STRICT_GATEWAY"]
+    urls["gateway"]=os.environ["JF_GATEWAY"]
     def child(base,parent,ref):
         u=urlsplit(urljoin(base+parent,ref));o=loopback(base)
         require((u.scheme,u.netloc)==(o.scheme,o.netloc),"HLS benchmark child origin mismatch")
@@ -36,7 +38,7 @@ def main():
         for seg in segs: media(seg)
         selected[name]=segs
     totals={k:dict(requests=0,bytes=0,seconds=0.) for k in urls}
-    for order in (("baseline","gateway"),("gateway","baseline")):
+    for order in (list(urls),list(reversed(urls))):
         for name in order:
             paths=selected[name]; base=urls[name];tic=time.perf_counter()
             def one(i):
