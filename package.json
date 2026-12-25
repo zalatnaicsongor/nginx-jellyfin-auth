@@ -1,0 +1,14 @@
+{
+  "name": "nginx-jellyfin-auth",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "format": "prettier --write nginx/*.js tools/*.mjs && ruff format nginx/render.py tools/package.py",
+    "format:check": "prettier --check nginx/*.js tools/*.mjs && ruff format --check nginx/render.py tools/package.py",
+    "build": "node tools/build.mjs && python3 tools/package.py"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "prettier": "3.10.3"
+  }
+}

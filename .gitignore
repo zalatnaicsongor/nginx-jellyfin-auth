@@ -10,3 +10,8 @@ playwright-report/
 *.key
 *.pem
 .env
+
+# Local build tools and deployable artifacts
+/node_modules/
+/nginx/generated/
+/dist/

@@ -16,6 +16,47 @@ This branch keeps existing NGINX plus its official njs module. No custom Go prox
 
 The [real NGINX/Jellyfin probe](research/probes/identity_auth_request.py) confirmed plain status-based proxy validation works for the basic user-token gate. It also accepted conflicting valid header/query principals under origin precedence and left ordinary credentialless browser artwork without an authentication mechanism. Official njs supplies the few needed canonical parsing, current-user JSON checks and optional opaque-cookie operations. No migration needed. See [ADR 0002](ADR-0002.md).
 
+## Read, build and deploy
+
+Start at [the access hook](nginx/gateway.js). It checks the ingress, allows the few public
+routes, obtains a current Jellyfin identity and passes the original request to NGINX.
+[Request parsing](nginx/request.js), [public route rules](nginx/routes.js),
+[identity validation](nginx/identity.js) and [browser artwork sessions](nginx/session.js)
+are separate. The [NGINX template](nginx/templates/nginx.conf) shows the actual proxy and
+header directives without Python string escaping.
+
+**To deploy:** download the `nginx-jellyfin-auth` artifact from a successful
+[Actions run](https://github.com/zalatnaicsongor/nginx-jellyfin-auth/actions/workflows/test.yml).
+Unpack the Actions download, verify the enclosed `SHA256SUMS`, then extract
+`nginx-jellyfin-auth.zip` and run the renderer below **on the NGINX host**. The ZIP
+contains the prebuilt gateway, plain NGINX template and Python renderer, not a
+site-specific config, keys or client assets. Only Python 3.9+ is needed for rendering;
+neither Node nor Python is involved in serving requests.
+
+**To build or edit:** from the repository root with Node 20.19+ and Python 3.9+:
+
+```sh
+npm ci
+npm run build
+# nginx/generated/gateway.min.js  — bundled QuickJS ES module (build output)
+# dist/nginx-jellyfin-auth.zip    — portable deployment package
+```
+
+The build pins esbuild and Prettier in the lockfile. Only native `crypto` and the
+locally rendered `./settings.js` stay external; the rest is bundled. No source map,
+property-name mangling or production npm dependencies. Minification keeps the deploy
+artifact small, not the source obscure; it does not replace credential checks or speed
+up the upstream identity call. Site configuration stays readable for inspection and
+`nginx -t`. CI builds the ZIP twice, compares its checksum, and tests the bundled
+module with real NGINX before uploading it.
+
+For source changes, install Ruff 0.14.13 in a development environment
+(`python3 -m venv .venv && . .venv/bin/activate && pip install ruff==0.14.13`).
+Then use `npm run format` or `npm run format:check` for JavaScript and Python.
+
+For the trade-off versus rewriting this as Caddy or Traefik middleware, see the
+[proxy comparison](review/proxy-maintainability.md).
+
 ## Candidate configuration
 
 Exact tested packages: Jellyfin 12.4.0, NGINX 1.30.9 + ABI-matched njs 1.0.3 built with QuickJS. The js_access directive requires njs 0.9.9+, but use the current compatible tested patched version (official image variants may differ). Native njs engine alone does not implement all JavaScript syntax used here.

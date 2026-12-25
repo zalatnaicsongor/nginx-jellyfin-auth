@@ -5,7 +5,7 @@ permissions:
 jobs:
   integration:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 30
     container:
       # Debian 13 for matching glibc/OpenSSL ABI. Upstream multiarch image, x86-64 runner.
       image: debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
@@ -13,7 +13,7 @@ jobs:
       - name: Install disposable host tools
         run: |
           apt-get update -qq
-          apt-get install -y --no-install-recommends ca-certificates curl git python3 nodejs ffmpeg openssl libicu76 libxml2 libpcre2-8-0 libfontconfig1 libcrypt1 zlib1g libzstd1
+          apt-get install -y --no-install-recommends ca-certificates curl git python3 python3-venv nodejs npm ffmpeg openssl libicu76 libxml2 libpcre2-8-0 libfontconfig1 libcrypt1 zlib1g libzstd1
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
@@ -27,6 +27,15 @@ jobs:
           chown -R gatewaytest:gatewaytest "$d"
           runuser -u gatewaytest -- bash -eu -o pipefail -c '
             cd "$1/work"
+            python3 -m venv "$1/format-env"
+            export PATH="$1/format-env/bin:$PATH"
+            pip install --no-deps --only-binary=:all: --require-hashes -r tools/ci-format-requirements.txt
+            npm ci --no-fund --no-audit
+            npm run format:check
+            npm run build
+            (cd dist && sha256sum nginx-jellyfin-auth.zip) > "$1/expected.sha256"
+            npm run build
+            (cd dist && sha256sum -c "$1/expected.sha256")
             tests/tools/fetch-runtime.sh "$1/runtime"
             export JF_DISTRIBUTION="$1/runtime/jellyfin" JF_NGINX_BIN="$1/runtime/pkg/usr/sbin/nginx"
             export JF_NJS_MODULE="$1/runtime/pkg/usr/lib/nginx/modules/ngx_http_js_module.so"
@@ -36,11 +45,12 @@ jobs:
             python3 -m compileall -q tests benchmarks
             for test_file in tests/unit/*.mjs; do node "$test_file"; done
             python3 research/probes/nginx_access.py "$JF_NGINX_BIN" "$JF_NJS_MODULE"
+            python3 tests/integration/verify_package.py
             python3 tests/integration/identity_passthrough.py
             python3 tests/integration/trusted_peer.py "$JF_NGINX_BIN" "$JF_NJS_MODULE"
             python3 review/verify-ingress.py
             tests/fixture/with-server.sh python3 tests/fixture/verify-origin.py
-            JF_TEST_TLS=1 tests/fixture/with-server.sh tests/fixture/with-gateway.sh python3 tests/integration/check.py
+            JF_TEST_TLS=1 tests/fixture/with-server.sh tests/fixture/with-gateway.sh bash -ec "python3 tests/integration/verify_artifact.py && python3 tests/integration/check.py"
             JF_TEST_TLS=1 tests/fixture/with-server.sh tests/fixture/with-gateway.sh python3 tests/integration/quickconnect.py
             JF_TEST_TLS=1 tests/fixture/with-server.sh tests/fixture/with-gateway.sh python3 tests/integration/websocket.py
             JF_TEST_TLS=1 JF_TEST_COOKIE_TTL=2 tests/fixture/with-server.sh tests/fixture/with-gateway.sh python3 tests/integration/expiry.py
@@ -50,3 +60,15 @@ jobs:
             JF_TEST_TLS=1 JF_FIXTURE_SUBTITLE=1 tests/fixture/with-server.sh tests/fixture/with-gateway.sh python3 review/verify-stream.py
             JF_TEST_TLS=1 JF_BENCH_MEDIA=1 tests/fixture/with-server.sh tests/fixture/with-gateway.sh python3 review/verify-transfer.py
           ' bash "$d"
+          mkdir -p dist
+          cp "$d/work/dist/nginx-jellyfin-auth.zip" "$d/expected.sha256" dist/
+          mv dist/expected.sha256 dist/SHA256SUMS
+      - name: Upload tested deployment package
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: nginx-jellyfin-auth
+          path: |
+            dist/nginx-jellyfin-auth.zip
+            dist/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14

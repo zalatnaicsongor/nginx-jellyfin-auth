@@ -4,6 +4,15 @@
 
 The renderer makes a standalone candidate config for a dedicated origin listener; the project does **not** operate the user's running server. Runtime tests use extracted, unprivileged NGINX 1.30.9 and njs 1.0.3 (QuickJS required), exact official static client directories, and a private Jellyfin 12.4.0 loopback listener.
 
+Start in the directory extracted from the tested `nginx-jellyfin-auth.zip`
+(deployment artifact, **no npm or Node installation**). If starting from a source
+checkout instead, run `npm ci && npm run build` on a build machine and transfer that
+ZIP. The renderer (Python 3.9+ standard library) combines the NGINX template with
+your local settings and reviewed static assets. It installs the single minified
+QuickJS module as `gateway.js` next to privately generated `settings.js`. It never
+starts NGINX. Do not copy the repository's readable `nginx/gateway.js` into a live
+vhost: it is a source entry point, not the deployment artifact.
+
 An example on the machine that already runs NGINX and cloudflared (replace every hostname/path/port with reviewed local values):
 
 ```sh

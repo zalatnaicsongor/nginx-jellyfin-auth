@@ -1,5 +1,11 @@
 # Disposable test environment
 
+Build before running the gateway suites: `npm ci && npm run build` from the repository
+root. Every fixture uses the same minified module installed by the production renderer.
+With the pinned NGINX and njs paths exported below, `python3 tests/integration/verify_package.py`
+also extracts the deployment ZIP into a fresh directory and runs the identity suite from
+that package alone. It does not need the JavaScript sources or Node on the deployment host.
+
 No production instance, real media, credentials, Docker daemon or existing user profile is used. On an **x86-64 Debian 13** disposable machine, install Python 3, ffmpeg with libx264, OpenSSL, curl, dpkg-deb, CA certificates and the runtime dependencies for NGINX/njs/Jellyfin. The CI file shows one such ephemeral environment. Start as a **non-root user**. Run from repository root:
 
 ```sh
@@ -35,7 +41,7 @@ The wrappers start isolated child processes and remove the private fixture direc
 
 **Separate browser runs:** See scripts in `tests/browser` and `COMPATIBILITY.md`. These require Playwright and a browser; CLI smoke tests do not stand in for them. The generic wrapper supplies `JF_BROWSER_ORIGIN` and `JF_GATEWAY`. Supply `JF_LITEFIN_ROOT` and/or `JF_MOONFIN_ROOT` as the unpacked audited web asset directory for those clients. All are optional except the stock server's bundled Web directory. `JF_TEST_TLS=1` uses an ephemeral certificate trusted explicitly by the Python test client; trust is not disabled. Set `JF_TEST_BROWSER_TRUST=1` with `JF_TEST_TLS=1` to install this temporary CA in the disposable browser profile's NSS stores. Install `libnss3-tools` for `certutil`; no existing trust store changes and no certificate-verification bypasses are used. Browser HTTP loopback is useful for client testing but is **not** an Internet deployment configuration.
 
-**Scope:** NGINX and njs package SHA256, Jellyfin distribution and base container digest are fixed. System dependencies (including ffmpeg, CA certificates and the OS security updates installed by CI) resolve from Debian 13 repositories and are not byte-for-byte locked. Browser and optional plugin tests have independent versions. The local CI-equivalent commands are distinct from an actual hosted workflow run; no remote CI has been triggered. The workflows run independent fixture controls for global user-identity authorization, exact public exceptions, trusted peer and redirect safety, current user and cookies, TS/fMP4 decoding and SRT/VTT cue retrieval, plus byte-exact range/conditional/resume transport.
+**Scope:** NGINX and njs package SHA256, Jellyfin distribution and base container digest are fixed. System dependencies (including ffmpeg, CA certificates and the OS security updates installed by CI) resolve from Debian 13 repositories and are not byte-for-byte locked. Browser and optional plugin tests have independent versions. These local CI-equivalent commands are distinct from a hosted workflow run; see GitHub Actions for the status of each revision. The workflows run independent fixture controls for global user-identity authorization, exact public exceptions, trusted peer and redirect safety, current user and cookies, TS/fMP4 decoding and SRT/VTT cue retrieval, plus byte-exact range/conditional/resume transport.
 
 ### Reproduce the three gateway browser tests
 
@@ -82,6 +88,10 @@ JF_BENCH_MEDIA=1 tests/fixture/with-server.sh tests/fixture/with-gateway.sh   te
 
 The measured comparison uses the same disposable real server and media, three NGINX instances with the same pinned runtime/two workers, fresh client connections and reversed listener order. This is measured loopback cost, not a Cloudflare, WAN or production throughput estimate. The strict profile intentionally does more authorization work.
 
-### Test implementation snapshot
+### Test implementation snapshots
 
-Identity-only implementation tested locally: gateway.js SHA-256 `12e5d66b264f761729136d59ef18287fa5f780030f2f510cd47a1eda6be73d62`, request.js `855d39460e2f3dd142c3cd7f846d9aeb2e09e81ce79d99ddc8d79bfcccbc4ed2`, routes.js `a0ac5dbf5840ac905b9201885b3dc54b82c04633eed3550dd06a7f580693b6c0`. The functional/media/browser campaign used the earlier renderer in this same implementation series; final renderer `0d778da8c62cbbaa49958fcc33f9ccdc59a5c0a191827dabbf6e918d091e7969` changes the ordinary request-body limit to configurable 32 MiB default with native streaming. That final renderer independently passed config validation and the generic identity passthrough test, including an authenticated >1 MiB body, all exact public exceptions and invalid-identity denial controls. No gateway authorization logic changed after the real media and browser campaign. Earlier benchmark values are identified as measurements of the same identity-only implementation with the earlier request-body limit, not a new final-renderer timing run. All newly created fixture directories were cleaned, and no credentials, test certificates or HAR files were present in the repository. No hosted CI or production deployment was run.
+The current deployment module and its independent real-client checks are documented in
+[the source-cleanup QA report](../review/source-cleanup-QA.md). The following hashes
+describe the original, unbundled baseline at `98ebbee`, not the deployable module.
+
+Original identity-only implementation tested locally: gateway.js SHA-256 `12e5d66b264f761729136d59ef18287fa5f780030f2f510cd47a1eda6be73d62`, request.js `855d39460e2f3dd142c3cd7f846d9aeb2e09e81ce79d99ddc8d79bfcccbc4ed2`, routes.js `a0ac5dbf5840ac905b9201885b3dc54b82c04633eed3550dd06a7f580693b6c0`. The functional/media/browser campaign used the earlier renderer in this same implementation series; final renderer `0d778da8c62cbbaa49958fcc33f9ccdc59a5c0a191827dabbf6e918d091e7969` changes the ordinary request-body limit to configurable 32 MiB default with native streaming. That final renderer independently passed config validation and the generic identity passthrough test, including an authenticated >1 MiB body, all exact public exceptions and invalid-identity denial controls. No gateway authorization logic changed after the real media and browser campaign. Earlier benchmark values are identified as measurements of the same identity-only implementation with the earlier request-body limit, not a new final-renderer timing run. All newly created fixture directories were cleaned, and no credentials, test certificates or HAR files were present in the repository. No hosted CI or production deployment was run.
