@@ -1,3 +1,7 @@
+# Caddy alternative: Jellyfin household identity gateway
+
+The **Caddy implementation is on this branch**: see [build, configure and verify](caddy/README.md) and the [example Caddyfile](caddy/Caddyfile.example). It replaces the NGINX layer, not Jellyfin. This branch does not migrate a running service. The NGINX description and baseline evidence below are retained for comparison, not claimed as Caddy results.
+
 # Jellyfin authentication gateway — identity-only
 
 **Recommended only when every Jellyfin account is trusted**, as in a small household. Require a valid current Jellyfin user session on every non-public request, including direct media URLs that otherwise might work anonymously.

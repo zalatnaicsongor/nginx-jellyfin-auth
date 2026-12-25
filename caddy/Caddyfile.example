@@ -1,0 +1,27 @@
+{
+	admin off
+	auto_https disable_redirects
+	persist_config off
+	log {
+		output discard
+	}
+	servers {
+		protocols h1 h2
+	}
+}
+
+https://jellyfin.example.com:8443 {
+	bind 127.0.0.1
+	tls /etc/caddy/tls/leaf.pem /etc/caddy/tls/leaf.key
+
+	jellyfin_gate http://127.0.0.1:8096 {
+		public_origin https://jellyfin.example.com
+		trusted_peer 127.0.0.1
+		web_root /srv/verified-clients/jellyfin-web
+		# Optional immutable releases:
+		# moonfin_root /srv/verified-clients/moonfin
+		# litefin_root /srv/verified-clients/litefin
+		# cookie_ttl 900
+		# max_body_mib 32
+	}
+}
