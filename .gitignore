@@ -1,4 +1,7 @@
-# Disposable test runtimes, local environments, caches and credentials
+# Build and disposable test state
+**/bin/
+**/obj/
+dist/
 .test-runtime/
 __pycache__/
 *.py[cod]
@@ -10,8 +13,3 @@ playwright-report/
 *.key
 *.pem
 .env
-
-# Local build tools and deployable artifacts
-/node_modules/
-/nginx/generated/
-/dist/

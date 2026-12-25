@@ -56,7 +56,8 @@ def main():
                 else: ws.close()
             context.route_web_socket("**/*",allow_ws)
         pg = context.new_page(); pg.set_default_timeout(22000)
-        def record(res):
+        closing=False; observation_errors=[]
+        def record_observation(res):
             if urlsplit(res.url).netloc!=target.netloc: return
             group = classify(res.url)
             addr=urlsplit(res.url)
@@ -91,6 +92,13 @@ def main():
                     # Only allow protocol enum/boolean/number values in fixture diagnostics. Never output auth/session/device data.
                     safe_values = {k.lower():v for k,v in values.items() if k.lower() in {'starttimeticks','actualsegmentlengthticks','segmentcontainer','container','audiocodec','videocodec','subtitlecodec','transcodereasons','segmentlength','minsegments','enableautostreamcopy','allowaudiostreamcopy','allowvideostreamcopy','enableadaptivebitratestreaming','breakonnonkeyframes','subtitlemethod','requireavc','audiosamplerate','audiobitrate','videobitrate','maxframerate','framerate','profile','level','audiostreamindex','videostreamindex','subtitlestreamindex','h264-profile','h264-level','h264-rangetype','h264-videobitdepth','context'} and re.fullmatch(r'[A-Za-z0-9_,.-]{1,48}',v)}
                     print('fixture playlist:',json.dumps({"status":res.status,"route":safe_shape(addr),"query_keys":sorted(keys),"noncredential_options":safe_values}),flush=True)
+        def record(res):
+            if closing:return
+            try:record_observation(res)
+            except Exception as exc:
+                # A pending response-header query can finish after page teardown.
+                # Never print a raw browser traceback (URLs can carry fixture tokens).
+                if not closing:observation_errors.append(type(exc).__name__)
         pg.on("response",record)
         try:
             stage='open login'; pg.goto(origin+'/web/index.html',wait_until="domcontentloaded")
@@ -120,6 +128,7 @@ def main():
             assert seek_to is not None
             pg.wait_for_function("t=>[...document.querySelectorAll('video')].some(v=>!v.seeking && !v.paused && v.currentTime>t+.1)",arg=seek_to,timeout=14000)
             result['seek']=True
+            if observation_errors:raise RuntimeError('response observation failed')
             result['art_http_ok']=any(k=='movie_art' and 200<=s<300 and n>0 for (k,s),n in classes.items())
             result['blocked']=[{"status":status,"method":method,"path":path,"query_keys":keys,"n":n}
                                for (status,method,path,keys),n in sorted(blocked.items())]
@@ -141,6 +150,8 @@ def main():
             print(json.dumps(result,sort_keys=True),flush=True)
             return 1
         finally:
+            closing=True
+            pg.remove_listener("response",record)
             context.close(); browser.close()
 
 if __name__=="__main__": sys.exit(main())

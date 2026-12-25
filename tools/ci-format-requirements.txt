@@ -1,2 +1,0 @@
-# Linux x86-64 CI; the formatter is not a gateway/build/runtime dependency.
-ruff==0.14.13 --hash=sha256:4acdf009f32b46f6e8864af19cbf6841eaaed8638e65c8dac845aea0d703c841

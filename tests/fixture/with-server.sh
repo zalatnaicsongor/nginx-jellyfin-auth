@@ -20,6 +20,27 @@ cleanup() {
 }
 trap cleanup EXIT
 mkdir -p "$JF_TEST_ROOT"/{data,config,cache,log,home,public,restricted}
+if [[ -n ${JF_MEDIA_PLUGIN_ZIP:-} ]]; then
+  python3 - "$JF_MEDIA_PLUGIN_ZIP" "$JF_TEST_ROOT/data/plugins" <<'PYPLUGIN'
+import json, sys, zipfile
+from pathlib import Path
+artifact, plugins = map(Path, sys.argv[1:])
+folder = "Media Authorization_1.0.0.0"
+dll = "Jellyfin.Plugin.MediaAuthorization.dll"
+expected = {f"{folder}/{dll}", f"{folder}/meta.json"}
+with zipfile.ZipFile(artifact) as z:
+    assert len(z.infolist()) == len(expected) and set(z.namelist()) == expected
+    assert z.testzip() is None and all(m.file_size < 1_000_000 for m in z.infolist())
+    manifest = json.loads(z.read(f"{folder}/meta.json"))
+    assert manifest["targetAbi"] == "12.4.0.0" and manifest["assemblies"] == [dll]
+    assert manifest["autoUpdate"] is False and manifest["status"] == "Active"
+    assert z.read(f"{folder}/{dll}")[:2] == b"MZ"
+    dest = plugins / folder
+    dest.mkdir(parents=True)
+    for name in (dll, "meta.json"):
+        (dest / name).write_bytes(z.read(f"{folder}/{name}"))
+PYPLUGIN
+fi
 if [[ -n ${JF_LITEFIN_PLUGIN_ZIP:-} ]]; then
   python3 - "$JF_LITEFIN_PLUGIN_ZIP" "$JF_TEST_ROOT/data/plugins/Litefin Client_2.12.0.0" <<'PYZIP'
 import sys, hashlib, zipfile
@@ -61,5 +82,30 @@ fi
 HOME="$JF_TEST_ROOT/home" HTTP_PROXY=http://127.0.0.1:1 HTTPS_PROXY=http://127.0.0.1:1 http_proxy=http://127.0.0.1:1 https_proxy=http://127.0.0.1:1 NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost \
   "$dist/jellyfin" --datadir "$JF_TEST_ROOT/data" --configdir "$JF_TEST_ROOT/config" --cachedir "$JF_TEST_ROOT/cache" --logdir "$JF_TEST_ROOT/log" --webdir "$dist/jellyfin-web" --ffmpeg "$ffmpeg" --nonetchange >"$JF_TEST_ROOT/server.log" 2>&1 &
 pid=$!
+export JF_TEST_PID="$pid"
+if [[ ${JF_EXPECT_STARTUP_REJECTION:-0} == 1 ]]; then
+  test -n "${JF_MEDIA_PLUGIN_ZIP:-}"
+  for _ in {1..150}; do
+    if ! kill -0 "$pid" 2>/dev/null; then
+      # Jellyfin can report a fatal startup error and still exit zero.
+      # Require the exact guard diagnostic and absence of the listener.
+      wait "$pid" || true
+      grep -q 'Pinned media method-route selectors changed.' "$JF_TEST_ROOT/server.log"
+      python3 - "$p" <<'PYPORT'
+import socket, sys
+try:
+    with socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=.3):
+        raise SystemExit("Unexpected listener after inventory rejection")
+except ConnectionRefusedError:
+    pass
+PYPORT
+      echo "PASS mismatched selector inventory prevents server startup"
+      exit 0
+    fi
+    sleep .1
+  done
+  echo "Server did not reject changed selector inventory" >&2
+  exit 1
+fi
 python3 "$here/seed.py"
 "$@"

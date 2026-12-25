@@ -1,92 +1,129 @@
-# Jellyfin authentication gateway — identity-only
+# Jellyfin Media Authorization
 
-**Recommended only when every Jellyfin account is trusted**, as in a small household. Require a valid current Jellyfin user session on every non-public request, including direct media URLs that otherwise might work anonymously.
+A small **native Jellyfin plugin** for **12.4.0**. Require a real, current Jellyfin
+user on the built-in media endpoints which otherwise allow unauthenticated
+requests. No extra reverse proxy, additional network authentication request,
+VPN, separate login, client patch or media-body processing.
 
-This branch keeps existing NGINX plus its official njs module. No custom Go proxy, no additional daemon, no blocking auth portal, no client/server patches, no per-item policy reimplementation or playlist rewrite. Existing Jellyfin logins remain ordinary. This is the lightweight main profile. The original stronger **strict profile is archived in the strict branch**; use it if authenticated users are not all mutually trusted.
+The intended deployment is a trusted household using local-file video-on-demand
+(VOD), behind its existing HTTPS/tunnel. This is anonymous-denial, not DRM or
+isolation between authenticated users.
 
-## What this does
+## Scope
 
-- A valid Jellyfin MediaBrowser Authorization token or query ApiKey must be verified via the real server's /Users/Me, *not* merely present. Conflicting carriers, wrong/expired/revoked/disabled credentials and non-user server API keys are denied. Exactly one fresh identity probe per protected request; no positive auth cache.
-- Public exceptions are exact published Web/Moonfin/Litefin static package files and the few documented discovery/branding/password/QuickConnect login operations. Approval of a QuickConnect request still needs an authenticated existing user. All other API/media/plugin requests require validation; there is no version-fragile media route inventory.
-- Optional same-origin browser convenience: a short-lived HttpOnly/Secure opaque session cookie can identify a current user for tokenless item/user **artwork reads only**. Native anonymous artwork, generic APIs, media requests and state-changing operations cannot use that fallback. Unmodified native media requests must already carry a valid session credential.
-- Only NGINX streams media; its normal range, HEAD, transcode/HLS, seeking and WebSocket transport remains. The gateway does not inspect PlaybackInfo, bind transcoding jobs or process body bytes.
-- **Scope:** an authenticated household member is trusted, so no additional resource/library/source/job authorization is enforced here. Jellyfin's own access controls apply to requests it protects. A copied URL containing a currently valid bearer is itself an authenticated credential and remains replayable. This is anonymous-denial, not DRM or isolation between users. See [THREAT_MODEL.md](THREAT_MODEL.md).
+- Adds native authorization metadata to 11 audited controller actions (16
+  exact HTTP method/route selectors): direct video/audio, legacy HLS parts,
+  standalone subtitle streams, media attachments, and two live-stream/recording
+  actions. The build references and tests the exact official 12.4.0 server.
+- Jellyfin's own authentication and default authorization policy verify the
+  user. Missing, invalid, revoked and disabled credentials are rejected. The
+  added policy requires a user, not a server API key. Existing authenticated
+  endpoints retain their original semantics, including legitimate service API
+  keys. A URL containing a currently valid bearer is still a credential.
+- **No change to already-authenticated endpoints** (modern HLS, trickplay,
+  universal audio, library, original-file/download, etc.). Public password and
+  Quick Connect bootstrap, static web client and **public artwork including
+  item/user images remain public as before**.
+- **VOD profile: Live TV is unsupported.** The server creates internal
+  unauthenticated HTTP URLs for FFmpeg/live-recording readers. The plugin
+  protects those two actions rather than inventing a trusted-LAN exception;
+  this can break Live TV. Verify separately before using a Live TV installation.
+  Some old native clients request legacy HLS/subtitle/attachment URLs without
+  credentials and may similarly break. Arbitrary third-party routes, DLNA,
+  users' resource/source/session ownership, and cache/logging policy are
+  outside this plugin's boundary.
 
-## Why not just auth_request?
+See [security and deployment guardrails](SECURITY.md) before enabling it.
 
-The [real NGINX/Jellyfin probe](research/probes/identity_auth_request.py) confirmed plain status-based proxy validation works for the basic user-token gate. It also accepted conflicting valid header/query principals under origin precedence and left ordinary credentialless browser artwork without an authentication mechanism. Official njs supplies the few needed canonical parsing, current-user JSON checks and optional opaque-cookie operations. No migration needed. See [ADR 0002](ADR-0002.md).
+## Install from CI
 
-## Read, build and deploy
-
-Start at [the access hook](nginx/gateway.js). It checks the ingress, allows the few public
-routes, obtains a current Jellyfin identity and passes the original request to NGINX.
-[Request parsing](nginx/request.js), [public route rules](nginx/routes.js),
-[identity validation](nginx/identity.js) and [browser artwork sessions](nginx/session.js)
-are separate. The [NGINX template](nginx/templates/nginx.conf) shows the actual proxy and
-header directives without Python string escaping.
-
-**To deploy:** download the `nginx-jellyfin-auth` artifact from a successful
-[Actions run](https://github.com/zalatnaicsongor/nginx-jellyfin-auth/actions/workflows/test.yml).
-Unpack the Actions download, verify the enclosed `SHA256SUMS`, then extract
-`nginx-jellyfin-auth.zip` and run the renderer below **on the NGINX host**. The ZIP
-contains the prebuilt gateway, plain NGINX template and Python renderer, not a
-site-specific config, keys or client assets. Only Python 3.9+ is needed for rendering;
-neither Node nor Python is involved in serving requests.
-
-**To build or edit:** from the repository root with Node 20.19+ and Python 3.9+:
+Download **`jellyfin-media-authorization-12.4.0`** from a successful
+[Actions run](https://github.com/zalatnaicsongor/nginx-jellyfin-auth/actions/workflows/test.yml)
+on the main branch. Extract the Actions artifact and verify:
 
 ```sh
-npm ci
-npm run build
-# nginx/generated/gateway.min.js  — bundled QuickJS ES module (build output)
-# dist/nginx-jellyfin-auth.zip    — portable deployment package
+sha256sum -c SHA256SUMS
 ```
 
-The build pins esbuild and Prettier in the lockfile. Only native `crypto` and the
-locally rendered `./settings.js` stay external; the rest is bundled. No source map,
-property-name mangling or production npm dependencies. Minification keeps the deploy
-artifact small, not the source obscure; it does not replace credential checks or speed
-up the upstream identity call. Site configuration stays readable for inspection and
-`nginx -t`. CI builds the ZIP twice, compares its checksum, and tests the bundled
-module with real NGINX before uploading it.
+The inner ZIP contains one folder, `Media Authorization_1.0.0.0`, holding only
+the plugin DLL and `meta.json`. With **external access blocked**, stop the exact
+Jellyfin 12.4.0 server and extract this folder into its **data directory's
+`plugins` directory** (for example `/config/plugins` in a typical container or
+`/var/lib/jellyfin/plugins` on a typical Linux package install). Confirm the
+actual data directory for your installation. Restart Jellyfin, confirm
+`Media Authorization` is active, and run the [ingress canary](#verify-ingress)
+before making the media endpoints available from the Internet. Retain the
+previous known-good deployment until it passes. There is no automatic plugin
+update or external release in this repository.
 
-For source changes, install Ruff 0.14.13 in a development environment
-(`python3 -m venv .venv && . .venv/bin/activate && pip install ruff==0.14.13`).
-Then use `npm run format` or `npm run format:check` for JavaScript and Python.
+## Verify ingress
 
-For the trade-off versus rewriting this as Caddy or Traefik middleware, see the
-[proxy comparison](review/proxy-maintainability.md).
+Use a harmless, owner-created silent MP4 in a test library, with a known item ID
+(and its source ID if different). Use a current **non-admin user** with permission
+to play that canary. Do not select private content as a test item. From a trusted
+machine, place the token in an environment variable without putting it into
+shell history or a command line:
 
-## Candidate configuration
+```sh
+read -rsp 'Canary user session token: ' JF_CANARY_TOKEN; echo
+export JF_CANARY_TOKEN
+python3 tools/verify-ingress.py --url 'https://jellyfin.example.org' --item CANARY_UUID
+unset JF_CANARY_TOKEN
+```
 
-Exact tested packages: Jellyfin 12.4.0, NGINX 1.30.9 + ABI-matched njs 1.0.3 built with QuickJS. The js_access directive requires njs 0.9.9+, but use the current compatible tested patched version (official image variants may differ). Native njs engine alone does not implement all JavaScript syntax used here.
+Use the official HTTPS ingress with valid TLS and the actual configured base
+path, if any. This script checks a positive authenticated byte range, then
+missing-credential GET and HEAD and a random invalid credential. No token, full
+URL or media data is logged. It fails nonzero if the server responds
+unexpectedly or is unavailable. Test privately while ingress is held, and
+repeat against the public HTTPS path after opening access. The script is a
+**canary, not an enforcement mechanism**: Jellyfin may continue serving if a
+plugin is missing or fails to load. Arrange a stop/closed-ingress condition on
+startup/upgrade until verification succeeds. Keep the affected routes blocked
+and roll back if the canary fails.
 
-For a **disposable** local listener with verified client assets:
+## Build and test
 
-    python3 nginx/render.py \
-      --origin http://127.0.0.1:8096 \
-      --listen 127.0.0.1:8443 \
-      --module /usr/lib/nginx/modules/ngx_http_js_module.so \
-      --runtime /absolute/path/to/new-private-candidate-dir \
-      --web-root /absolute/path/to/verified/jellyfin-web
-    nginx -p /absolute/path/to/new-private-candidate-dir \
-      -c /absolute/path/to/new-private-candidate-dir/nginx.conf -e stderr -t
+The official .NET SDK **10.0.403** and official Jellyfin **12.4.0** Linux x86-64
+distribution are pinned. The downloader verifies the SDK SHA-512 and Jellyfin
+release SHA-256; no external NuGet dependencies or server build are required.
+For Linux x86-64 with curl, Python 3, ffmpeg/libx264 and Jellyfin runtime libraries:
 
-In production, keep existing TLS and tunnel. Supply verified same-origin client trees if desired via --moonfin-root and --litefin-root; host listener origin TLS via --tls-cert, --tls-key, --public-host and exact cloudflared peer IPv4 /32 via --trusted-proxy. Private HTTPS Jellyfin upstream requires --origin-ca. --no-browser-cookies disables artwork fallback; --cookie-ttl-seconds controls hard lifetime; --max-body-mib sets the ordinary native API upload cap (default 32 MiB). Renderer refuses overwrite/nonprivate runtime directories.
+```sh
+tools/fetch-runtime.sh /absolute/path/to/new-private-runtime
+export DOTNET=/absolute/path/to/new-private-runtime/sdk/dotnet
+export DOTNET_CLI_HOME=/absolute/path/to/new-private-runtime/dotnet-home
+export JF_DISTRIBUTION=/absolute/path/to/new-private-runtime/jellyfin
+export TMPDIR=/absolute/path/to/new-private-runtime/scratch
+tools/build.sh
+(cd dist && sha256sum -c SHA256SUMS)
+# Unmodified baseline (real generated local media, no plugin):
+unset JF_MEDIA_PLUGIN_ZIP
+tests/fixture/with-server.sh python3 tests/fixture/check.py
+# Test the actual packaged plugin with the official release:
+export JF_MEDIA_PLUGIN_ZIP="$PWD/dist/jellyfin-media-authorization-12.4.0.zip"
+JF_FIXTURE_SUBTITLE=1 tests/fixture/with-server.sh python3 tests/fixture/check.py
+```
 
-Read [nginx/DEPLOYMENT_EXAMPLE.md](nginx/DEPLOYMENT_EXAMPLE.md) and [cloudflared.example.yml](nginx/cloudflared.example.yml), including certificate verification, same trusted client IP for metadata/data, origin reachability, private-host CDN cache bypass and safe config rollback. Verify Cloudflare's public-tunnel video delivery entitlement separately: bypassing cache is **not** a substitute for service eligibility. Existing production was not accessed or changed.
+Fixtures use a fresh loopback-only process, disposable generated silent videos,
+a generated text cue and temporary accounts. Do not point them at an existing
+server. CI builds the plugin twice from clean generated output, verifies the
+ZIP digest and runs baseline plus packaged-plugin positive/negative tests before
+uploading it. Browser test scripts for Stock Web and Litefin are also included;
+see [test evidence and reproduction](tests/README.md).
 
-## Verify
+## Code and archived variants
 
-Optional same-origin browser packages from pinned releases:
+Start at [ServiceRegistrator.cs](src/Jellyfin.Plugin.MediaAuthorization/ServiceRegistrator.cs)
+(native DI and Jellyfin authorization), [MediaInventory.cs](src/Jellyfin.Plugin.MediaAuthorization/MediaInventory.cs)
+(the pinned typed endpoint inventory), and [MediaConvention.cs](src/Jellyfin.Plugin.MediaAuthorization/MediaConvention.cs)
+(validate version/metadata/selector inventory before adding a named policy).
+This plugin runs inside Jellyfin, not a gateway.
 
-- [Moonfin 3.2.0 web bundle](https://github.com/Moonfin-Client/Moonfin-Core/releases/download/3.2.0/moonfin-web-v3.2.0.tar.gz), SHA-256 f652b9040986968b5180289c60165c26fe5e4fb8883ce228e428236046b65261.
-- [Litefin 2.12.0 web-host plugin archive](https://github.com/MoazSalem/litefin/releases/download/v2.12.0/Litefin.Client.Plugin_2.12.0.zip), SHA-256 f94f108f534bd361354986e434d763449465e779401e57a0bbf9445c5ce669b4.
-
-Use the pinned extraction helper described in tests/README.md; no plugin API is public merely because a static client uses its name.
-
-
-Use disposable synthetic silent-media fixture and both positive/negative requests with the actual programs.
-See [tests/README.md](tests/README.md), [compatibility evidence](COMPATIBILITY.md) and [security boundaries](SECURITY.md). In particular, test ordinary user credentials, invalid/missing/other credential types, ordinary login, QuickConnect, tokenless cookie-only artwork, revoked/disabled user, unknown protected paths and streaming. Run the exact client modes you use before enabling the gateway; source review or a successful syntax check alone cannot certify native playback.
-
-Architecture: [ARCHITECTURE.md](ARCHITECTURE.md) · [ADR 0002](ADR-0002.md) · [upstream primary-source work](RESEARCH.md).
+- Prior NGINX+njs identity-only gateway, documentation, tests, and exact
+  pre-plugin state are preserved on the [nginx branch](https://github.com/zalatnaicsongor/nginx-jellyfin-auth/tree/nginx).
+- [Caddy implementation](https://github.com/zalatnaicsongor/nginx-jellyfin-auth/tree/caddy)
+  and [strict per-resource gateway](https://github.com/zalatnaicsongor/nginx-jellyfin-auth/tree/strict)
+  are preserved independently. Use a gateway if you need additional coverage of
+  artwork/third-party routes or a fail-closed ingress independent of plugin
+  lifecycle.

@@ -32,6 +32,9 @@ def wait(fn, seconds=100):
             if v: return v
         except (urllib.error.URLError, TimeoutError, ValueError):
             pass
+        if os.environ.get("JF_TEST_PID"):
+            try: os.kill(int(os.environ["JF_TEST_PID"]), 0)
+            except ProcessLookupError: raise RuntimeError("fixture server exited before ready") from None
         if time.monotonic() >= end: raise RuntimeError("fixture not ready before timeout")
         time.sleep(0.5)
 

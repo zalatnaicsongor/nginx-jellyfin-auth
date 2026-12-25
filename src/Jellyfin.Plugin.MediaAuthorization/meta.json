@@ -1,0 +1,12 @@
+{
+  "guid": "6977acd5-9d33-4cd7-8158-b6aa426dba84",
+  "name": "Media Authorization",
+  "description": "Require a current user on Jellyfin 12.4's formerly anonymous media actions.",
+  "overview": "Native authorization for previously anonymous media actions; VOD-only profile.",
+  "category": "General",
+  "version": "1.0.0.0",
+  "targetAbi": "12.4.0.0",
+  "status": "Active",
+  "autoUpdate": false,
+  "assemblies": ["Jellyfin.Plugin.MediaAuthorization.dll"]
+}

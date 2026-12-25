@@ -1,21 +1,58 @@
-# Security boundary — identity-only, mutually trusted users
+# Security boundary — native media authorization
 
-The gateway adds a current-user requirement to otherwise unauthenticated Jellyfin resources. It is deliberately *not* authorization between authenticated people. Use the archival strict branch if users are not mutually trusted. See [ADR 0002](ADR-0002.md).
+**Pinned Jellyfin 12.4.0 only, trusted users, VOD.** The plugin closes specific
+previously anonymous built-in media actions with the server's own authentication
+and native default user-authorization requirement. It adds a real-user
+assertion to those actions (a server API key alone is not a user). It does not
+replace Jellyfin authentication, reimplement per-item/source/job permissions,
+modify protected APIs or rewrite media URLs. A valid bearer, including one in a
+copied URL, remains replayable. Authenticated household users are trusted.
+Revocation denies the next admission, not bytes already admitted.
 
-## Enforcement
+### Mandatory operational controls
 
-- The trusted identity oracle is exact private /Users/Me. A successful result must be bounded valid JSON with nonzero UUID and explicit Policy.IsDisabled=false. HTTP 400/401/403/404 is denial, including server API keys, which do not represent a current user. Missing, invalid, conflicting, duplicated, unsupported-only, revoked and disabled credentials deny. Malformed results, wrong content type, unexpected status, timeout/outage deny without forwarding the data request. No positive authorization caching or fallback to a stale admission.
-- Verify and forward the same bearer: supported canonical MediaBrowser header and literal case-insensitive query ApiKey (32-hex user token), reject conflicts, duplicate credential keys including differently cased or encoded aliases. Preserve normal unrelated repeated query parameters. Explicit bearer becomes canonical Authorization (highest upstream precedence); only the actual same checked credential is sent. Strip legacy-only/untrusted identity and forwarding metadata. Never trust a cookie when an explicit credential fails.
-- Unknown routes, API methods and resource IDs are private by default. Exact canonical method/path exceptions allow audited public discovery, static assets and sign-in operations. Public-only recognized nullish placeholders are normalized; no public authenticated API prefix. QuickConnect exchange retains origin's random short-lived secret/approval mechanics and requires a verified user for approval. Static file locations are generated from an immutable trusted asset manifest; no unauthenticated upstream prefix fallback.
-- Browser artwork cookie is an optional additional bearer, scoped at gateway to exact same-origin GET/HEAD item/user artwork. Random 192-bit id, host-only Secure/HttpOnly/SameSite=Strict, hard short expiry, bounded volatile state. Underlying user session is validated afresh; never passed as cookie upstream. Cross-site/unverified context denied. Explicit bearer is authoritative; a successful explicit same-origin read can supersede an old cookie. User logout and token disable/revoke deny subsequent cookie admissions. No cookie authority for generic API, state-changing actions or ordinary streaming. Tokenless native image/playback requests are intentionally unsupported rather than allowed anonymously.
-- Existing NGINX origin transport and real-IP protections remain: exact expected hostname/private peer, validated Cloudflare client address and identical upstream IP metadata; private fixed Jellyfin upstream; verified TLS where configured; reject unapproved redirects/internal upstream re-routing; cache bypass/no-store; no raw request/URL/referrer/authorization logging. Gateway error logs suppressed because NGINX can append token-bearing request lines. Audit external/cloudflared/Jellyfin/client logs separately; the gateway cannot guarantee an origin/client logging change. Disable or redact origin debug logging, which can include QuickConnect secrets as well as tokens; do not print secret-bearing test payloads.
+1. **Plugin lifecycle is not a fail-closed ingress.** Jellyfin can log a
+   plugin-load/registration error, disable it and continue startup. The
+   convention refuses mismatched server version, controller/action or
+   method-route inventory and changed authorization metadata if invoked, but
+   cannot secure a server on which it is missing or disabled. Hold external
+   access closed during installs, restarts/upgrades and failures. Require the
+   active plugin and successful positive/negative known-canary check before
+   opening access, repeat the check at ingress, and continuously stop or
+   withdraw access if it fails. For an independently fail-closed barrier use
+   the existing gateway variants. The canary itself is a diagnostic only.
+2. Keep direct origin access unavailable from the Internet; retain normal
+   HTTPS/tunnel certificate verification. Configure Jellyfin to trust only
+   the actual reverse proxy addresses, not arbitrary supplied forwarding
+   headers. Do not treat a LAN/loopback address as authentication.
+3. Bypass **all shared/CDN caching for the private Jellyfin host** and purge
+   previously cached content. Existing origin image and static caches need
+   not be rewritten. A shared cache bypass is necessary for protected media;
+   it does not establish service entitlement.
+4. Redact bearer and Quick Connect secrets from origin, tunnel, CDN, client
+   and proxy logs. Never log raw request URLs/credential headers. This
+   plugin does not sanitize another component's logging.
+5. The proof protects the 11 core method families in the pinned inventory,
+   not arbitrary plugin or DLNA endpoints. Public artwork, metadata carried
+   by public bootstrap, existing API keys on already-authenticated APIs,
+   externally sourced redirects and existing native policies are unchanged.
+   For stricter privacy, use the broader gateway profile or assess those
+   other interfaces separately.
+6. **No Live TV claim.** Internal live stream/recording URLs generated by
+   Jellyfin/FFmpeg are tokenless in 12.4. The plugin guards them; this can
+   break that workflow. Leave Live TV unsupported until designing and
+   testing an authenticated internal channel. Old tokenless legacy clients
+   may also fail. Do not restore an anonymous LAN/loopback bypass.
 
-## Residual risk
+### Source of the pinned contract
 
-1. Any **valid** household user is trusted. The gateway intentionally does not enforce additional library/item/source/job/operation permissions. An upstream anonymous endpoint may now still accept a valid but restricted user. Ordinary Jellyfin's checks stay in place; do not treat this as user isolation or protection against malice within authenticated household accounts.
-2. A URI that includes a live session token is a bearer credential; stolen/replayed bearer or gateway cookie has its normal scoped power. Use HTTPS, no tokens in shared URLs/logs, revoke sessions when needed. Requests already authorized and in flight (streams/WebSockets) are not forcibly cancelled on later revocation.
-3. No public media cache, alternate direct origin route or unintended reverse proxy bypass may circumvent the gate. TLS trust, cloudflared peer and exact hostname, trusted proxy settings in Jellyfin, and upstream patch lifecycle are deployment conditions. Cloudflare cache bypass does not resolve service video-entitlement restrictions.
-4. Version-specific profile for Jellyfin 12.4/current credential format, not a guarantee of every legacy client, plugin, Live TV/remote redirect or future version. No untested native capability claimed.
-5. The bounded auth request, concurrency and metadata limits reduce cost but are not an Internet-scale DDoS guarantee. No credentialless exception is permitted simply for convenience.
-
-Tests and results: [tests/README.md](tests/README.md), [COMPATIBILITY.md](COMPATIBILITY.md). For security issues, do not send real tokens, original bearer-bearing paths or private media; use generated fixtures and sanitized request categories/status. No production changes were made.
+- [Official stable 12.4 release](https://github.com/jellyfin/jellyfin/releases/tag/v12.4),
+  source commit `83d0d0e7f76e23e2e085c8ff67d28b772d35967d`.
+- [Plugin registration before DI build](https://github.com/jellyfin/jellyfin/blob/83d0d0e7f76e23e2e085c8ff67d28b772d35967d/Emby.Server.Implementations/ApplicationHost.cs#L462-L493),
+  [registration/error handling](https://github.com/jellyfin/jellyfin/blob/83d0d0e7f76e23e2e085c8ff67d28b772d35967d/Emby.Server.Implementations/Plugins/PluginManager.cs#L206-L238).
+- [MVC/native authorization wiring](https://github.com/jellyfin/jellyfin/blob/83d0d0e7f76e23e2e085c8ff67d28b772d35967d/Jellyfin.Server/Extensions/ApiServiceCollectionExtensions.cs#L53-L164),
+  [native user authentication claims](https://github.com/jellyfin/jellyfin/blob/83d0d0e7f76e23e2e085c8ff67d28b772d35967d/Jellyfin.Api/Auth/CustomAuthenticationHandler.cs#L43-L87).
+- [Modern HLS has native authorization already](https://github.com/jellyfin/jellyfin/blob/83d0d0e7f76e23e2e085c8ff67d28b772d35967d/Jellyfin.Api/Controllers/DynamicHlsController.cs#L35-L41),
+  [legacy HLS compatibility comments](https://github.com/jellyfin/jellyfin/blob/83d0d0e7f76e23e2e085c8ff67d28b772d35967d/Jellyfin.Api/Controllers/HlsSegmentController.cs#L49-L84),
+  [internal live stream URL](https://github.com/jellyfin/jellyfin/blob/83d0d0e7f76e23e2e085c8ff67d28b772d35967d/src/Jellyfin.LiveTv/TunerHosts/SharedHttpStream.cs#L60-L70),
+  [internal recording encoder path](https://github.com/jellyfin/jellyfin/blob/83d0d0e7f76e23e2e085c8ff67d28b772d35967d/Emby.Server.Implementations/Library/MediaSourceManager.cs#L980-L990).
