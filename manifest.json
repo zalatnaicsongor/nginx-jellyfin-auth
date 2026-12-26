@@ -1,0 +1,20 @@
+[
+  {
+    "category": "General",
+    "guid": "6977acd5-9d33-4cd7-8158-b6aa426dba84",
+    "name": "Media Authorization",
+    "description": "Require a current user on Jellyfin 12.4's formerly anonymous media actions. VOD-only; exact Jellyfin 12.4.0 required. See the repository security and deployment guardrails.",
+    "owner": "zalatnaicsongor",
+    "overview": "Native authorization for previously anonymous media actions; VOD-only profile.",
+    "versions": [
+      {
+        "version": "1.0.0.0",
+        "changelog": "Initial native media authorization plugin. Compiled DLL from the successful CI run 51711392629; VOD-only. Verify ingress before enabling external access.",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://raw.githubusercontent.com/zalatnaicsongor/nginx-jellyfin-auth/0b92fd3606f2845a31b3453f8d58d65b0c31697d/releases/1.0.0.0/jellyfin-media-authorization-12.4.0.zip",
+        "checksum": "a8e5598597ce1457f7b8c54c9cb6abe2",
+        "timestamp": "2026-12-25T02:44:35Z"
+      }
+    ]
+  }
+]

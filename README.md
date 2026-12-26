@@ -35,6 +35,25 @@ isolation between authenticated users.
 
 See [security and deployment guardrails](SECURITY.md) before enabling it.
 
+## Install from the Jellyfin plugin catalog
+
+Add a repository in **Dashboard → Plugins → Repositories**:
+
+- Name: Media Authorization
+- Repository URL: `https://raw.githubusercontent.com/zalatnaicsongor/nginx-jellyfin-auth/main/manifest.json`
+
+Open the Catalog and install **Media Authorization 1.0.0.0**. Use only the exact
+Jellyfin **12.4.0** server. Jellyfin's manifest ABI check is a minimum version,
+not an upper bound; this plugin deliberately validates the exact server release.
+Keep ingress closed during installation, restart, and run the [ingress canary](#verify-ingress)
+before reopening it. Do not enable automatic plugin updates.
+
+The [versioned catalog package](releases/1.0.0.0/) is built from the successful
+CI artifact without modifying DLL bytes; the download URL is commit-pinned.
+Its ZIP has the DLL and metadata at root so the Jellyfin catalog installer
+can extract them into the plugin's version directory. Use the manual CI ZIP
+below instead if installing by hand.
+
 ## Install from CI
 
 Download **`jellyfin-media-authorization-12.4.0`** from a successful
@@ -53,8 +72,7 @@ Jellyfin 12.4.0 server and extract this folder into its **data directory's
 actual data directory for your installation. Restart Jellyfin, confirm
 `Media Authorization` is active, and run the [ingress canary](#verify-ingress)
 before making the media endpoints available from the Internet. Retain the
-previous known-good deployment until it passes. There is no automatic plugin
-update or external release in this repository.
+previous known-good deployment until it passes. The manual CI artifact is independent of the versioned catalog package above.
 
 ## Verify ingress
 
